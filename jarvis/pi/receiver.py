@@ -1,7 +1,20 @@
 #!/usr/bin/env python3
-"""Jarvis audio receiver for the Pi.
+"""Jarvis server for the Pi: receives the phone's audio, and answers questions about your memory.
 
 Stores the audio chunks the Jarvis phone app uploads in ~/jarvis/inbox, for the transcriber to pick up.
+
+Routes (all need the token):
+  GET  /health                 disk space, waiting chunks, whether your voice is enrolled, memory counts
+  POST /upload                 one audio chunk (headers X-Start-Ms, X-Duration-Ms, X-Sha256)
+  POST /ask      {"question"}  an answer from your memory, with the moments it cites
+  GET  /search?q=&days=        matching moments, newest first
+  GET  /conversations?days=1   recent conversations with their titles and summaries
+  GET  /conversation?id=       one conversation, line by line
+  GET  /clip?id=               the audio of one moment (a few seconds around it), while it is kept
+  POST /enrol                  a recording of you (about 30 s) to learn your voice
+  GET  /enrol/status           how the last enrolment went
+  POST /memo                   a voice note (audio) or {"text"} to remember
+  POST /forget   {"minutes"}   delete everything from the last N minutes, audio and transcripts
 
 Safety:
 - It listens ONLY on this machine's Tailscale address, so only your own devices on the tailnet can
@@ -28,6 +41,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 MAX_BYTES = 50 * 1024 * 1024  # a 5-minute chunk is ~1.2 MB; this is a generous ceiling
 
@@ -59,6 +73,7 @@ class Receiver(BaseHTTPRequestHandler):
     # Set per server in make_server().
     token = ""
     inbox = Path()
+    home = Path()
     min_free = 0
 
     def log_message(self, fmt, *args):  # one compact line per request on stderr (journalctl)
@@ -80,20 +95,191 @@ class Receiver(BaseHTTPRequestHandler):
         self._reply(401, {"ok": False, "error": "bad token"})
         return False
 
+    def _memory(self):
+        from common import config
+        from memory import Memory
+        cfg = config()
+        return Memory(self.home / "memory.db", gap_ms=cfg["conversation_gap_min"] * 60_000,
+                      me_min_ms=int(cfg["me_min_seconds"] * 1000)), cfg
+
+    def _body(self, limit=MAX_BYTES):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > limit:
+            return None
+        return self.rfile.read(length)
+
+    def _json_body(self):
+        data = self._body(64 * 1024)
+        try:
+            return json.loads(data) if data else {}
+        except ValueError:
+            return {}
+
     def do_GET(self):
-        if self.path != "/health":
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        routes = {"/health": self.health, "/search": self.search, "/conversations": self.list_conversations,
+                  "/conversation": self.one_conversation, "/clip": self.clip, "/enrol/status": self.enrol_status}
+        if url.path not in routes:
             return self._reply(404, {"ok": False, "error": "not found"})
         if not self._authorised():
             return
-        free = shutil.disk_usage(self.inbox).free
-        waiting = sum(1 for _ in self.inbox.glob("*.aac"))
-        self._reply(200, {"ok": True, "free_mb": free // (1024 * 1024), "inbox": waiting})
+        try:
+            routes[url.path](q)
+        except (ValueError, KeyError) as e:
+            self._reply(400, {"ok": False, "error": str(e)})
 
     def do_POST(self):
-        if self.path != "/upload":
+        routes = {"/upload": self.upload, "/ask": self.ask, "/enrol": self.enrol, "/memo": self.memo,
+                  "/forget": self.forget}
+        path = urlparse(self.path).path
+        if path not in routes:
             return self._reply(404, {"ok": False, "error": "not found"})
         if not self._authorised():
             return
+        try:
+            routes[path]()
+        except (ValueError, KeyError) as e:
+            self._reply(400, {"ok": False, "error": str(e)})
+
+    # ------------------------------------------------------------------ memory routes
+    def health(self, q):
+        free = shutil.disk_usage(self.inbox).free
+        waiting = sum(1 for _ in self.inbox.glob("*.aac"))
+        body = {"ok": True, "free_mb": free // (1024 * 1024), "inbox": waiting,
+                "voice_enrolled": (self.home / "voiceprint.npy").exists()}
+        if (self.home / "memory.db").exists():
+            mem, _ = self._memory()
+            body["memory"] = mem.stats()
+            mem.close()
+        self._reply(200, body)
+
+    def search(self, q):
+        from ask import cite
+        from common import now_ms
+        mem, cfg = self._memory()
+        days = float(q.get("days", 0) or 0)
+        rows = mem.search(q.get("q", ""), since_ms=now_ms() - int(days * 86_400_000) if days else None, limit=30)
+        self._reply(200, {"ok": True, "results": [cite(mem, r, cfg) for r in rows]})
+        mem.close()
+
+    def list_conversations(self, q):
+        from common import now_ms, stamp
+        mem, cfg = self._memory()
+        days = float(q.get("days", 1) or 1)
+        convs = mem.conversations(since_ms=now_ms() - int(days * 86_400_000), limit=100)
+        self._reply(200, {"ok": True, "conversations": [
+            {"id": c["id"], "time": stamp(c["start_ms"], cfg), "start_ms": c["start_ms"], "end_ms": c["end_ms"],
+             "title": c.get("title"), "summary": c.get("summary")} for c in convs]})
+        mem.close()
+
+    def one_conversation(self, q):
+        from ask import cite
+        mem, cfg = self._memory()
+        conv = mem.conversation(int(q["id"]))
+        mem_lines = [cite(mem, l, cfg) for l in conv["lines"]] if conv else None
+        mem.close()
+        if conv is None:
+            return self._reply(404, {"ok": False, "error": "no such conversation"})
+        self._reply(200, {"ok": True, "id": conv["id"], "title": conv.get("title"), "summary": conv.get("summary"),
+                          "lines": mem_lines})
+
+    def clip(self, q):
+        mem, _ = self._memory()
+        seg = mem.segment(int(q["id"]))
+        chunk = mem.audio_for(seg["chunk"]) if seg and seg.get("chunk") else None
+        mem.close()
+        if not chunk or not chunk.get("audio_path") or not Path(chunk["audio_path"]).exists():
+            return self._reply(404, {"ok": False, "error": "audio no longer kept for this moment"})
+        offset = max(0.0, (seg["start_ms"] - chunk["start_ms"]) / 1000 - 1.5)
+        length = (seg["end_ms"] - seg["start_ms"]) / 1000 + 3.0
+        out = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{offset:.2f}", "-t",
+                              f"{length:.2f}", "-i", chunk["audio_path"], "-ac", "1", "-c:a", "aac", "-b:a", "48k",
+                              "-f", "adts", "pipe:1"], capture_output=True, timeout=30)
+        if out.returncode != 0 or not out.stdout:
+            return self._reply(500, {"ok": False, "error": "could not cut the clip"})
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/aac")
+        self.send_header("Content-Length", str(len(out.stdout)))
+        self.end_headers()
+        self.wfile.write(out.stdout)
+
+    def enrol_status(self, q):
+        result = self.home / "enrol" / "result.json"
+        body = json.loads(result.read_text()) if result.exists() else {}
+        body["enrolled"] = (self.home / "voiceprint.npy").exists()
+        body["waiting"] = any(p.name != "result.json" for p in (self.home / "enrol").glob("*")) \
+            if (self.home / "enrol").exists() else False
+        self._reply(200, {"ok": True, **body})
+
+    def ask(self):
+        from ask import answer
+        question = str(self._json_body().get("question", "")).strip()
+        if not question:
+            return self._reply(400, {"ok": False, "error": "no question"})
+        mem, cfg = self._memory()
+        try:
+            result = answer(mem, question, cfg)
+        finally:
+            mem.close()
+        self._reply(200, {"ok": True, **result})
+
+    def _save_audio(self, folder, name):
+        data = self._body()
+        if not data:
+            return self._reply(400, {"ok": False, "error": "no audio"})
+        folder = self.home / folder
+        folder.mkdir(parents=True, exist_ok=True)
+        temp = folder / f".{name}.part"
+        temp.write_bytes(data)
+        os.replace(temp, folder / name)
+        return name
+
+    def enrol(self):
+        ext = {"audio/wav": ".wav", "audio/ogg": ".ogg"}.get(self.headers.get("Content-Type", ""), ".aac")
+        name = self._save_audio("enrol", f"enrol_{int(time.time() * 1000)}{ext}")
+        if name:
+            self._reply(200, {"ok": True, "stored": name, "note": "learning your voice; check /enrol/status"})
+
+    def memo(self):
+        from common import now_ms
+        if self.headers.get("Content-Type", "").startswith("application/json"):
+            text = str(self._json_body().get("text", "")).strip()
+            if not text:
+                return self._reply(400, {"ok": False, "error": "no text"})
+            mem, _ = self._memory()
+            sid = mem.add_note(text[:4000], now_ms(), source="note-app")
+            mem.close()
+            return self._reply(200, {"ok": True, "id": sid})
+        name = self._save_audio("memos", f"{now_ms()}_app.aac")
+        if name:
+            self._reply(200, {"ok": True, "stored": name})
+
+    def forget(self):
+        from common import now_ms
+        minutes = float(self._json_body().get("minutes", 0))
+        if not 0 < minutes <= 24 * 60:
+            return self._reply(400, {"ok": False, "error": "minutes must be between 1 and 1440"})
+        to_ms = now_ms() + 60_000
+        from_ms = to_ms - int(minutes * 60_000) - 60_000
+        mem, _ = self._memory()
+        n, paths = mem.forget(from_ms, to_ms)
+        mem.close()
+        # Audio not transcribed yet (inbox, pending) from that time goes too.
+        for folder in ("inbox", "pending"):
+            for f in (self.home / folder).glob("*.aac"):
+                m = re.match(r"(\d{10,16})_(\d{1,9})$", f.stem)
+                if m and int(m.group(1)) < to_ms and int(m.group(1)) + int(m.group(2)) >= from_ms:
+                    paths.append(str(f))
+        for p in paths:
+            Path(p).unlink(missing_ok=True)
+        self._reply(200, {"ok": True, "lines_deleted": n, "audio_deleted": len(paths)})
+
+    # ------------------------------------------------------------------ upload
+    def upload(self):
         start = self.headers.get("X-Start-Ms", "")
         duration = self.headers.get("X-Duration-Ms", "")
         sha = self.headers.get("X-Sha256", "").lower()
@@ -126,12 +312,14 @@ class Receiver(BaseHTTPRequestHandler):
         self._reply(200, {"ok": True, "sha256": sha, "stored": name})
 
 
-def make_server(bind, port, token, inbox, min_free_bytes):
+def make_server(bind, port, token, inbox, min_free_bytes, home=None):
     inbox = Path(inbox)
     inbox.mkdir(parents=True, exist_ok=True)
     for leftover in inbox.glob(".*.part"):  # from a crash mid-write; the phone still has the chunk
         leftover.unlink()
-    handler = type("BoundReceiver", (Receiver,), {"token": token, "inbox": inbox, "min_free": min_free_bytes})
+    home = Path(home) if home else inbox.parent
+    handler = type("BoundReceiver", (Receiver,), {"token": token, "inbox": inbox, "home": home,
+                                                  "min_free": min_free_bytes})
     return ThreadingHTTPServer((bind, port), handler)
 
 
@@ -145,7 +333,7 @@ def main():
         raise SystemExit("No Tailscale address found (is tailscale up?). Not starting: this receiver "
                          "never listens on all interfaces. Set JARVIS_BIND only if you know why.")
     min_free = int(os.environ.get("JARVIS_MIN_FREE_MB", "1500")) * 1024 * 1024
-    server = make_server(bind, port, token, home / "inbox", min_free)
+    server = make_server(bind, port, token, home / "inbox", min_free, home)
     print(f"Jarvis receiver on http://{bind}:{port}  ->  {home / 'inbox'}", file=sys.stderr)
     # The token itself is never logged (this output goes to the system journal).
     print(f"Token for the app: cat {token_file}", file=sys.stderr)
