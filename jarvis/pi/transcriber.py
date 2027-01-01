@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Jarvis transcriber: turns the phone's audio chunks into searchable, speaker-labelled memory.
+
+For each chunk in ~/jarvis/inbox, oldest first:
+  1. Silence check (Silero VAD). A chunk with under a second of speech is deleted at once.
+  2. Voice print: each 2-second window of speech is "me" or someone else.
+  3. Language: English goes to the English engine; Hindi and mixed speech to the Hinglish engine.
+  4. Transcript lines are stored with their speaker, and grouped into conversations.
+  5. Speech with none of your voice waits untranscribed in pending/. If you speak within the
+     conversation gap, the run is transcribed as part of your conversation; if not, it is deleted
+     unheard. A conversation that still ends with under me_min_seconds of you is deleted too, so only
+     conversations you take part in are kept. Inside class-mode hours only your own lines are kept.
+  6. Raw audio of kept conversations is deleted after keep_audio_days; transcripts stay.
+
+Also handled: ~/jarvis/enrol/ (a recording of you -> voiceprint.npy) and ~/jarvis/memos/ (voice notes
+you chose to record; always kept).
+
+It runs at low priority, with `threads` cores, and pauses while the Pi is hotter than max_temp_c.
+
+Usage:
+  transcriber.py                 run forever (the systemd service)
+  transcriber.py enrol FILE      learn your voice from a recording (about 30 s of you talking)
+  transcriber.py try FILE        transcribe one file and print it, storing nothing
+  transcriber.py calibrate [N]   voice-print scores on your last N kept chunks, to tune me_threshold
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+from common import HOME, config, in_windows, local, now_ms
+from memory import Memory
+from voice import SR, VoicePrint, decode, speaker_for, speech_regions, windows
+
+AUDIO_EXT = {".aac", ".m4a", ".ogg", ".oga", ".opus", ".mp3", ".wav", ".amr", ".3gp", ".webm"}
+FIXED = dict(beam_size=1, condition_on_previous_text=False, vad_filter=True)
+
+
+def log(*parts):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *parts, file=sys.stderr, flush=True)
+
+
+class Engines:
+    """faster-whisper models, loaded on first use and kept. The English model also detects language."""
+
+    def __init__(self, cfg):
+        self.cfg, self.models = cfg, {}
+
+    def _model(self, name):
+        if name not in self.models:
+            from faster_whisper import WhisperModel
+            path = Path(name).expanduser()
+            ref = str(path) if path.exists() else name
+            self.models[name] = WhisperModel(ref, device="cpu", compute_type="int8",
+                                             cpu_threads=self.cfg["threads"])
+        return self.models[name]
+
+    def detect(self, audio, regions):
+        speech = np.concatenate([audio[int(s * SR):int(e * SR)] for s, e in regions])[:30 * SR]
+        lang, prob, _ = self._model(self.cfg["engines"]["en"]["model"]).detect_language(speech)
+        return lang, prob
+
+    def transcribe(self, audio, regions):
+        """-> (language, [(start_s, end_s, text)])"""
+        lang, prob = self.detect(audio, regions)
+        key = "en" if lang == "en" and prob >= 0.6 else "hi"
+        engine = dict(self.cfg["engines"][key])
+        opts = {**FIXED, **{k: v for k, v in engine.items() if k != "model"}}
+        if key == "en":
+            opts.setdefault("language", "en")
+        else:
+            opts.setdefault("multilingual", True)  # per-segment language: handles switching mid-talk
+        segments, _ = self._model(engine["model"]).transcribe(audio, **opts)
+        out = []
+        for s in segments:
+            text = s.text.strip()
+            if text and not hallucinated(text, s):
+                out.append((s.start, s.end, text))
+        return (lang if key == "en" else "hi"), out
+
+
+def hallucinated(text, seg):
+    """Whisper's known failure modes on noise: loops and confident text over silence."""
+    raw = text.encode()
+    if len(raw) > 40 and len(raw) / max(1, len(zlib.compress(raw))) > 2.4:
+        return True
+    words, run, longest = text.lower().split(), 1, 1
+    for a, b in zip(words, words[1:]):
+        run = run + 1 if a == b else 1
+        longest = max(longest, run)
+    if longest >= 5:
+        return True
+    return getattr(seg, "no_speech_prob", 0) > 0.6 and getattr(seg, "avg_logprob", 0) < -1.0
+
+
+def parse_chunk_name(path):
+    m = re.fullmatch(r"(\d{10,16})_(\d{1,9})", path.stem)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def cpu_temp_c():
+    try:
+        return int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    except (OSError, ValueError):
+        return 0.0
+
+
+class Transcriber:
+    def __init__(self, cfg=None, home=HOME):
+        self.cfg = cfg or config()
+        self.home = Path(home)
+        for d in ("inbox", "pending", "memos", "enrol", "audio", "failed", "models"):
+            (self.home / d).mkdir(parents=True, exist_ok=True)
+        self.mem = Memory(self.home / "memory.db", gap_ms=self.cfg["conversation_gap_min"] * 60_000,
+                          me_min_ms=int(self.cfg["me_min_seconds"] * 1000))
+        self.engines = Engines(self.cfg)
+        model = self.home / self.cfg["speaker_model"]
+        self.voice = VoicePrint(model, threads=self.cfg["threads"]) if model.exists() else None
+        self.voiceprint_path = self.home / "voiceprint.npy"
+        if self.voice:
+            self.voice.load(self.voiceprint_path)
+        self._warned = False
+
+    # ------------------------------------------------------------ enrolment
+    def enrol(self, path):
+        if not self.voice:
+            raise SystemExit(f"Speaker model missing: {self.home / self.cfg['speaker_model']}")
+        audio = decode(path)
+        vec = self.voice.enrol(audio)
+        if self.voiceprint_path.exists():
+            self.voiceprint_path.rename(self.home / f"voiceprint.{time.strftime('%Y%m%d-%H%M%S')}.npy")
+        np.save(self.voiceprint_path, vec)
+        self.voice.me = vec
+        seconds = sum(e - s for s, e in speech_regions(audio))
+        log(f"voice print learned from {seconds:.0f} s of speech in {Path(path).name}")
+        return seconds
+
+    def _enrol_waiting(self):
+        for path in sorted(p for p in (self.home / "enrol").iterdir() if p.suffix.lower() in AUDIO_EXT):
+            result = {"file": path.name, "at_ms": now_ms()}
+            try:
+                result.update(ok=True, seconds=round(self.enrol(path)))
+            except Exception as e:  # noqa: BLE001 - reported to the app, not fatal
+                result.update(ok=False, error=str(e))
+                log("enrolment failed:", e)
+            (self.home / "enrol" / "result.json").write_text(json.dumps(result))
+            path.unlink(missing_ok=True)
+
+    # ------------------------------------------------------------ memos
+    def _memos_waiting(self):
+        done = self.home / "memos" / "done"
+        done.mkdir(exist_ok=True)
+        for path in sorted(p for p in (self.home / "memos").iterdir() if p.suffix.lower() in AUDIO_EXT):
+            m = re.match(r"(\d{10,16})_([a-z]+)", path.stem)
+            when, source = (int(m.group(1)), m.group(2)) if m else (int(path.stat().st_mtime * 1000), "memo")
+            try:
+                audio = decode(path)
+                regions = speech_regions(audio)
+                text = ""
+                if regions:
+                    lang, segs = self.engines.transcribe(audio, regions)
+                    text = " ".join(t for _, _, t in segs)
+                if text:
+                    self.mem.add_note(text, when, source=f"memo-{source}")
+                (done / f"{path.stem}.json").write_text(json.dumps({"text": text, "at_ms": when}))
+                self._keep_audio(path, when)
+                log(f"memo {path.name}: {len(text)} characters")
+            except Exception as e:  # noqa: BLE001
+                log("memo failed:", path.name, e)
+                shutil.move(str(path), self.home / "failed" / path.name)
+
+    # ------------------------------------------------------------ chunks
+    def _keep_audio(self, path, when_ms):
+        day = self.home / "audio" / local(when_ms, self.cfg).strftime("%Y-%m-%d")
+        day.mkdir(parents=True, exist_ok=True)
+        dest = day / path.name
+        shutil.move(str(path), dest)
+        return dest
+
+    def process_chunk(self, path):
+        parsed = parse_chunk_name(path)
+        if not parsed:
+            log("not a chunk name, moved aside:", path.name)
+            shutil.move(str(path), self.home / "failed" / path.name)
+            return
+        start_ms, dur_ms = parsed
+        name = path.stem
+        try:
+            audio = decode(path)
+        except Exception as e:  # noqa: BLE001
+            log("could not decode, moved aside:", path.name, e)
+            shutil.move(str(path), self.home / "failed" / path.name)
+            self.mem.record_chunk(name, start_ms, dur_ms, "failed")
+            return
+        regions = speech_regions(audio)
+        speech_s = sum(e - s for s, e in regions)
+        if speech_s < 1.0:
+            self.mem.record_chunk(name, start_ms, dur_ms, "silent")
+            path.unlink(missing_ok=True)
+            return
+        first = start_ms + int(regions[0][0] * 1000)
+        last = start_ms + int(regions[-1][1] * 1000)
+        have_print = self.voice is not None and self.voice.me is not None
+        scored = self.voice.label_windows(audio, regions) if have_print else []
+        me_s = sum(e - s for s, e, sc in scored if sc >= self.cfg["me_threshold"])
+        gap = self.mem.gap_ms
+
+        # Speech waiting from before: if it ended more than a gap before this chunk's speech starts,
+        # no conversation you join can reach it any more. Deleted without ever being transcribed.
+        waiting = self.mem.pending()
+        if waiting and waiting[-1]["speech_end_ms"] < first - gap:
+            self._drop_pending(waiting)
+            waiting = []
+
+        joins_you = (not have_print) or me_s >= 1.0 or self.mem.open_with_me(first - gap)
+        if not joins_you:
+            # Nobody you know of is talking to you (yet). Park it: if you speak within the gap, the
+            # whole run is transcribed then; if not, it is deleted unheard.
+            parked = self.home / "pending" / path.name
+            parked.parent.mkdir(exist_ok=True)
+            shutil.move(str(path), parked)
+            self.mem.record_chunk(name, start_ms, dur_ms, "pending", int(speech_s * 1000), 0, None, parked,
+                                  first, last)
+            log(f"{path.name}: {speech_s:.0f} s speech, none of you: waiting")
+            return
+        for row in waiting:  # the run of speech that led into this conversation
+            self._transcribe(Path(row["audio_path"]), row["start_ms"], row["duration_ms"])
+        self._transcribe(path, start_ms, dur_ms, audio, regions, scored)
+        self._delete(self.mem.finalize(start_ms + dur_ms))
+
+    def _drop_pending(self, rows):
+        for row in rows:
+            Path(row["audio_path"]).unlink(missing_ok=True)
+            self.mem.record_chunk(row["name"], row["start_ms"], row["duration_ms"], "dropped",
+                                  row["speech_ms"], 0, None, None, row["speech_start_ms"], row["speech_end_ms"])
+        if rows:
+            log(f"deleted {len(rows)} chunk(s) of other people talking, untranscribed")
+
+    def _transcribe(self, path, start_ms, dur_ms, audio=None, regions=None, scored=None):
+        name = path.stem
+        t0 = time.time()
+        if audio is None:
+            audio = decode(path)
+            regions = speech_regions(audio)
+        have_print = self.voice is not None and self.voice.me is not None
+        if scored is None:
+            scored = self.voice.label_windows(audio, regions) if have_print else []
+        # Without a voice print (only if require_voiceprint is off) nobody can be told apart: keep all.
+        self.mem.me_min_ms = int(self.cfg["me_min_seconds"] * 1000) if have_print else 0
+        threshold = self.cfg["me_threshold"]
+        speech_s = sum(e - s for s, e in regions)
+        me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
+        lang, lines = self.engines.transcribe(audio, regions)
+        windows_cfg = self.cfg["only_me_windows"]
+        segments = []
+        for s, e, text in lines:
+            abs_start = start_ms + int(s * 1000)
+            speaker = speaker_for(s, e, scored, threshold) if have_print else "?"
+            if speaker != "me" and in_windows(abs_start, windows_cfg, self.cfg):
+                continue  # class mode: only your own words are stored
+            segments.append({"start_ms": abs_start, "end_ms": start_ms + int(e * 1000),
+                             "speaker": speaker, "lang": lang, "text": text})
+        span = (start_ms + int(regions[0][0] * 1000), start_ms + int(regions[-1][1] * 1000)) if regions else (None, None)
+        if not segments:
+            self.mem.record_chunk(name, start_ms, dur_ms, "empty", int(speech_s * 1000), int(me_s * 1000), lang,
+                                  None, *span)
+            path.unlink(missing_ok=True)
+        else:
+            dest = self._keep_audio(path, start_ms)
+            self.mem.record_chunk(name, start_ms, dur_ms, "kept", int(speech_s * 1000), int(me_s * 1000),
+                                  lang, dest, *span)
+            self.mem.add_segments(name, segments)
+        log(f"{path.name}: {speech_s:.0f} s speech, {me_s:.0f} s you, {lang}, {len(segments)} lines, "
+            f"{time.time() - t0:.0f} s")
+
+    def _delete(self, paths):
+        for p in paths:
+            Path(p).unlink(missing_ok=True)
+
+    def housekeeping(self):
+        """Close conversations nobody is adding to, and delete raw audio past its keep date."""
+        horizon = now_ms() - 20 * 60_000
+        self._delete(self.mem.finalize(horizon))
+        self._drop_pending([r for r in self.mem.pending() if r["speech_end_ms"] < horizon])
+        cutoff = now_ms() - int(self.cfg["keep_audio_days"] * 86_400_000)
+        self._delete(self.mem.expire_audio(cutoff))
+        for f in (self.home / "audio").rglob("*"):
+            if f.is_file() and f.stat().st_mtime * 1000 < cutoff:
+                f.unlink()
+        for d in (self.home / "audio").iterdir():
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+
+    def waiting_chunks(self):
+        return sorted((p for p in (self.home / "inbox").iterdir()
+                       if p.suffix == ".aac" and not p.name.startswith(".")),
+                      key=lambda p: parse_chunk_name(p) or (0, 0))
+
+    def step(self):
+        """One unit of work. Returns True if there was something to do."""
+        self._enrol_waiting()
+        if self.voice is None or self.voice.me is None:
+            if self.cfg["require_voiceprint"]:
+                if not self._warned:
+                    log("waiting for your voice print: tap 'Teach it my voice' in the app "
+                        "(or run: transcriber.py enrol FILE). Audio waits in the inbox until then.")
+                    self._warned = True
+                return False
+        self._warned = False
+        self._memos_waiting()
+        chunks = self.waiting_chunks()
+        if not chunks:
+            self.housekeeping()
+            return False
+        while cpu_temp_c() > self.cfg["max_temp_c"]:
+            log(f"Pi at {cpu_temp_c():.0f} °C, pausing a minute")
+            time.sleep(60)
+        self.process_chunk(chunks[0])
+        return True
+
+    def run(self):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
+        log(f"transcriber watching {self.home / 'inbox'}")
+        last_housekeeping = 0
+        while True:
+            busy = self.step()
+            if time.time() - last_housekeeping > 600:
+                self.housekeeping()
+                last_housekeeping = time.time()
+            if not busy:
+                time.sleep(20)
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[0] == "enrol":
+        Transcriber().enrol(argv[1])
+    elif len(argv) >= 2 and argv[0] == "try":
+        t = Transcriber()
+        audio = decode(argv[1])
+        regions = speech_regions(audio)
+        scored = t.voice.label_windows(audio, regions) if t.voice and t.voice.me is not None else []
+        lang, lines = t.engines.transcribe(audio, regions) if regions else ("-", [])
+        print(f"{sum(e - s for s, e in regions):.0f} s of speech, language {lang}")
+        for s, e, text in lines:
+            who = speaker_for(s, e, scored, t.cfg["me_threshold"]) if scored else "?"
+            print(f"[{s:6.1f}-{e:6.1f}] {who:5} {text}")
+    elif argv and argv[0] == "calibrate":
+        t = Transcriber()
+        n = int(argv[1]) if len(argv) > 1 else 12
+        rows = t.mem.db.execute("SELECT audio_path FROM chunks WHERE audio_path IS NOT NULL "
+                                "ORDER BY start_ms DESC LIMIT ?", (n,)).fetchall()
+        scores = []
+        for r in rows:
+            audio = decode(r["audio_path"])
+            scores += [sc for _, _, sc in t.voice.label_windows(audio, speech_regions(audio))]
+        hist, edges = np.histogram(scores, bins=20, range=(-0.2, 1.0))
+        print(f"{len(scores)} windows from {len(rows)} chunks; threshold now {t.cfg['me_threshold']}")
+        for h, lo in zip(hist, edges):
+            print(f"{lo:5.2f} {'#' * int(60 * h / max(1, hist.max()))}")
+        print("Two humps are you (right) and others (left): set me_threshold in the gap between them.")
+    elif not argv:
+        Transcriber().run()
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

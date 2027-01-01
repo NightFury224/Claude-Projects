@@ -1,0 +1,123 @@
+"""Shared settings for the Jarvis services on the Pi.
+
+Everything lives under JARVIS_HOME (~/jarvis):
+  inbox/      chunks from the phone, waiting to be transcribed
+  memos/      voice notes from Telegram or the app, always kept (you chose to record them)
+  enrol/      a recording of your voice, turned into voiceprint.npy
+  audio/      raw audio of kept conversations, deleted after keep_audio_days
+  failed/     chunks that could not be decoded, kept for a look
+  models/     the speaker-embedding model
+  memory.db   transcripts, conversations, facts, notes
+  config.json optional overrides of DEFAULTS below
+Secrets live in ~/.config/jarvis/ (token, telegram_token, telegram_owner), mode 600.
+"""
+import json
+import os
+import secrets
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HOME = Path(os.environ.get("JARVIS_HOME", Path.home() / "jarvis"))
+SECRETS = Path(os.environ.get("JARVIS_SECRETS", Path.home() / ".config" / "jarvis"))
+
+DEFAULTS = {
+    "timezone": "Asia/Kolkata",
+    "keep_audio_days": 3,            # raw audio of kept conversations; transcripts are kept
+    "conversation_gap_min": 3,       # silence longer than this starts a new conversation
+    "require_voiceprint": True,      # transcribe nothing until your voice is enrolled
+    "me_threshold": 0.4,             # voice-print similarity that counts as you (CAM++: others <0.25, you ~0.74)
+    "me_min_seconds": 2.0,           # a conversation is kept only if you speak at least this long
+    "only_me_windows": [],           # e.g. [{"days": "Mon-Sat", "from": "09:00", "to": "15:00"}]:
+                                     # inside these, only your own lines are stored (class mode)
+    "threads": 3,                    # leave one core for everything else on the Pi
+    "max_temp_c": 70,                # pause transcription above this
+    "speaker_model": "models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+    "engines": {                     # faster-whisper model name or a converted model folder
+        "en": {"model": "small"},
+        "hi": {"model": "small"},    # replaced by the Hinglish bake-off winner
+    },
+    "llm": {"order": ["claude", "gemini"], "claude_model": "sonnet", "timeout_s": 180},
+}
+
+
+def config():
+    cfg = json.loads(json.dumps(DEFAULTS))
+    path = HOME / "config.json"
+    if path.exists():
+        override = json.loads(path.read_text())
+        for key, value in override.items():
+            if isinstance(value, dict) and isinstance(cfg.get(key), dict):
+                cfg[key].update(value)
+            else:
+                cfg[key] = value
+    return cfg
+
+
+def tz(cfg=None):
+    name = (cfg or config())["timezone"]
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:  # no tz database: India has no daylight saving, so a fixed offset is exact
+        return timezone(timedelta(hours=5, minutes=30))
+
+
+def now_ms():
+    return int(datetime.now(timezone.utc).timestamp() * 1000)
+
+
+def local(ms, cfg=None):
+    return datetime.fromtimestamp(ms / 1000, tz(cfg))
+
+
+def stamp(ms, cfg=None):
+    """'Thu 1 Jan, 14:05' in local time."""
+    d = local(ms, cfg)
+    return f"{d:%a} {d.day} {d:%b}, {d:%H:%M}"
+
+
+def read_secret(name):
+    path = SECRETS / name
+    return path.read_text().strip() if path.exists() else ""
+
+
+def write_secret(name, value):
+    SECRETS.mkdir(parents=True, exist_ok=True)
+    path = SECRETS / name
+    path.write_text(value.strip() + "\n")
+    path.chmod(0o600)
+
+
+def load_token(path=None):
+    """The shared secret the phone and other devices send. Created on first use, readable only by you."""
+    path = Path(path) if path else SECRETS / "token"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(secrets.token_urlsafe(32) + "\n")
+        path.chmod(0o600)
+    token = path.read_text().strip()
+    if len(token) < 20:
+        raise SystemExit(f"{path} holds too short a token; delete it to make a new one.")
+    return token
+
+
+def in_windows(ms, windows, cfg=None):
+    """True if the local time of ms falls inside any {"days": "Mon-Fri", "from": "09:00", "to": "15:00"}."""
+    if not windows:
+        return False
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    d = local(ms, cfg)
+    minute = d.hour * 60 + d.minute
+    for w in windows:
+        days = set()
+        for part in w.get("days", "Mon-Sun").split(","):
+            a, _, b = part.strip().partition("-")
+            i, j = names.index(a[:3].title()), names.index((b or a)[:3].title())
+            days.update(range(i, j + 1) if i <= j else list(range(i, 7)) + list(range(0, j + 1)))
+        h1, m1 = map(int, w["from"].split(":"))
+        h2, m2 = map(int, w["to"].split(":"))
+        lo, hi = h1 * 60 + m1, h2 * 60 + m2
+        inside = lo <= minute < hi if lo <= hi else (minute >= lo or minute < hi)
+        if d.weekday() in days and inside:
+            return True
+    return False
