@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import kotlin.concurrent.thread
 import android.provider.Settings as SystemSettings
 
@@ -37,6 +39,9 @@ class MainActivity : Activity() {
     private lateinit var quietSwitch: Switch
     private lateinit var quietStartField: EditText
     private lateinit var quietEndField: EditText
+    private lateinit var enrolButton: Button
+    private lateinit var enrolStatus: TextView
+    private var enrolRecorder: MediaRecorder? = null
 
     private val main = Handler(Looper.getMainLooper())
     private val poll = object : Runnable {
@@ -74,7 +79,22 @@ class MainActivity : Activity() {
         column.addView(status)
         column.addView(details)
         column.addView(row(startStop, pauseResume))
-        column.addView(button("Upload now") { uploadNow() })
+        column.addView(row(button("Upload now") { uploadNow() },
+            button("Ask Jarvis") { startActivity(Intent(this, AskActivity::class.java)) }))
+
+        column.addView(heading("Your voice"))
+        column.addView(label(14f).apply {
+            text = "Jarvis keeps only conversations you take part in, so the Pi needs to know your voice. " +
+                "Tap below and talk for 30 seconds, as you normally would, in English and Hindi. " +
+                "If you're stuck, read this aloud:\n\n“Hi Jarvis, this is my voice. I'm recording this so you " +
+                "can tell when I'm the one speaking. Today I have classes in the morning and work in the " +
+                "evening. Aaj mausam accha hai. Kal class subah nau baje hai. Ek, do, teen, chaar, paanch, " +
+                "chhe, saat, aath, nau, das.”\n\nListening pauses while you record, and resumes after."
+        })
+        enrolButton = button("Teach it my voice (30 s)") { teachVoice() }
+        enrolStatus = label(14f)
+        column.addView(enrolButton)
+        column.addView(enrolStatus)
 
         column.addView(heading("Pi"))
         serverField = field("http://pi5.….ts.net:8770", settings.serverUrl, password = false)
@@ -148,6 +168,10 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ENROL_PERMISSION) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) teachVoice()
+            return
+        }
         if (requestCode != PERMISSIONS) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startService()
@@ -194,6 +218,99 @@ class MainActivity : Activity() {
             runOnUiThread {
                 toast(result.message.replaceFirstChar { it.uppercase() })
                 render()
+            }
+        }
+    }
+
+    private fun teachVoice() {
+        if (enrolRecorder != null) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ENROL_PERMISSION)
+            return
+        }
+        if (settings.token.isBlank()) {
+            toast("Add the Pi's address and token, and save, first.")
+            return
+        }
+        val service = RecorderService.instance
+        val wasListening = service?.state() == RecorderService.Listening.ON
+        if (wasListening) service?.togglePause()   // one recorder at a time on the microphone
+        val file = File(cacheDir, "enrol.aac")
+        val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
+        try {
+            r.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            r.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioChannels(1)
+            r.setAudioSamplingRate(Chunks.SAMPLE_RATE)
+            r.setAudioEncodingBitRate(Chunks.BIT_RATE)
+            r.setOutputFile(file.absolutePath)
+            r.prepare()
+            r.start()
+        } catch (e: Exception) {
+            r.release()
+            if (wasListening) RecorderService.instance?.togglePause()
+            toast("Couldn't use the microphone (is a call or another app using it?).")
+            return
+        }
+        enrolRecorder = r
+        enrolButton.isEnabled = false
+        enrolStatus.text = ""
+        var left = ENROL_SECONDS
+        main.post(object : Runnable {
+            override fun run() {
+                if (left > 0) {
+                    enrolButton.text = "Keep talking… $left s"
+                    left--
+                    main.postDelayed(this, 1_000)
+                } else {
+                    finishEnrol(file, wasListening)
+                }
+            }
+        })
+    }
+
+    private fun finishEnrol(file: File, resume: Boolean) {
+        try {
+            enrolRecorder?.stop()
+        } catch (e: Exception) {
+            // stop() throws if nothing was captured; the Pi will say there wasn't enough speech
+        }
+        enrolRecorder?.release()
+        enrolRecorder = null
+        if (resume) RecorderService.instance?.togglePause()
+        enrolButton.text = "Teach it my voice (30 s)"
+        enrolStatus.text = "Sending to the Pi…"
+        val appSettings = Settings(applicationContext)
+        thread {
+            val sent = PiApi.postAudio(appSettings, "/enrol", file)
+            file.delete()
+            if (!sent.ok) {
+                runOnUiThread {
+                    enrolStatus.text = sent.error
+                    enrolButton.isEnabled = true
+                }
+                return@thread
+            }
+            val stored = sent.json!!.optString("stored")
+            runOnUiThread { enrolStatus.text = "The Pi is learning your voice…" }
+            var message = "The Pi hasn't finished yet. Tap Test connection in a minute to check."
+            for (i in 0 until 40) {
+                Thread.sleep(3_000)
+                val j = PiApi.get(appSettings, "/enrol/status").json ?: continue
+                if (j.optString("file") == stored) {
+                    message = if (j.optBoolean("ok")) {
+                        "Learned your voice from ${j.optInt("seconds")} s of speech. From now on Jarvis keeps " +
+                            "only conversations you're part of."
+                    } else {
+                        "That didn't work: ${j.optString("error")} Try again, talking the whole 30 seconds."
+                    }
+                    break
+                }
+            }
+            runOnUiThread {
+                enrolStatus.text = message
+                enrolButton.isEnabled = true
             }
         }
     }
@@ -253,5 +370,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PERMISSIONS = 1
+        private const val ENROL_PERMISSION = 2
+        private const val ENROL_SECONDS = 30
     }
 }

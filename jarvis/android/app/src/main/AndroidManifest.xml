@@ -27,6 +27,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".AskActivity"
+            android:exported="false"
+            android:label="Ask Jarvis"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Records only while it is a foreground service with its notification showing. -->
         <service
             android:name=".RecorderService"

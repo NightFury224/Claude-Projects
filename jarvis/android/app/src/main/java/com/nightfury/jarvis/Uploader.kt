@@ -96,8 +96,13 @@ object Uploader {
             val body = readBody(connection, code)
             connection.disconnect()
             val freeMb = Regex("\"free_mb\"\\s*:\\s*(\\d+)").find(body)?.groupValues?.get(1)?.toLongOrNull()
+            val voice = when {
+                body.contains("\"voice_enrolled\": false") -> " Your voice isn't enrolled yet: tap Teach it my voice."
+                body.contains("\"voice_enrolled\": true") -> " Your voice is enrolled."
+                else -> ""
+            }
             when (code) {
-                200 -> if (freeMb != null) "Connected. ${freeMb / 1024} GB free on the Pi." else "Connected."
+                200 -> (if (freeMb != null) "Connected. ${freeMb / 1024} GB free on the Pi." else "Connected.") + voice
                 401 -> "The Pi rejected the token."
                 else -> "The Pi answered HTTP $code."
             }
