@@ -44,6 +44,8 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 
 ## D. Retire the placement machinery
 
+*Approved in the plan's checklist.*
+
 > Placement season is over (I'm placed). Please:
 > 1. List every user timer and service (`systemctl --user list-timers --all`) and mark which belong
 >    to placements (jaf-check, jaf-autosign, jaf-publish, jaf-prep, jaf-news, and any other). Show me
@@ -56,6 +58,9 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 >    longer loads and stop `jaf-publish` if it is still enabled.
 
 ## E. One rulebook for every chat
+
+*You left "One rulebook shared by every Claude chat on the Pi" unticked in the plan, so skip this
+section unless you change your mind.*
 
 > The Pi chats keep rules in separate memory folders, so one chat missed my login rule. Please:
 > 1. Collect the standing rules from each session's memory and project CLAUDE.md files into one file,
