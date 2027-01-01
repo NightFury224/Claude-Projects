@@ -62,6 +62,24 @@ The user has agreed to all of these; they are recorded so they don't have to be 
   Gemini (Google AI Studio key, free tier, can be flaky under load), OpenRouter (free models, small daily
   quota). Right Alt cycles them; Caps Lock flashes 4/3/2/1/5 to say which.
 
+## jarvis — personal memory assistant (started Jan 2027)
+
+Phone records everyday conversation → Pi 5 stores and transcribes → ask questions about the past.
+Step 1 (capture) is built: `jarvis/android` (Kotlin, no libraries, built by `build-jarvis.yml`,
+release `jarvis-latest`) and `jarvis/pi/receiver.py` (stdlib HTTP receiver, tested).
+
+Decisions already made — keep them:
+- Privacy features are part of the design, not extras: records only with its notification showing,
+  Pause from the lock screen (notification + Quick Settings tile), quiet hours (e.g. school hours — the
+  user teaches minors), phone deletes a chunk only after the Pi echoes its SHA-256, no call recording.
+- The receiver binds to the **Tailscale IP only** and refuses to start otherwise. The Pi has a public
+  Tailscale Funnel on 443 for a blog: never put Jarvis endpoints on it.
+- Transcription: the Pi 5 (8 GB, 4×A76, no GPU) handles `small`; English lecture audio is ~5% WER, Hindi
+  ~63% WER. Plan is two-tier (fast `small` pass on the Pi, better model on demand). Whisper defaults
+  `condition_on_previous_text=True` and `multilingual=False` caused the Pi's earlier loops and garbage.
+- The Pi's 900 mA supply (under-voltage resets) and 32 GB SD card (~7 GB free) are the real constraints.
+- Q&A answers come from Gemini/Claude, not the Pi's local Qwen 1.5B. The Pi does retrieval.
+
 ## Other projects
 
 - `quiz-lights` — ESP32-C3 BLE firmware for the classroom light box (`quiz_lights_c3_ble.ino`).

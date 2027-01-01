@@ -1,0 +1,20 @@
+# Jarvis audio receiver: install with the steps in jarvis/README.md.
+# Listens on the Tailscale address only; restarts until Tailscale is up after a reboot.
+[Unit]
+Description=Jarvis audio receiver (Tailscale only)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=ved
+ExecStart=/usr/bin/python3 /home/ved/jarvis/receiver.py
+Restart=always
+RestartSec=15
+# Light hardening. (Not ProtectSystem=strict: that would also lock /run, where the Tailscale socket
+# the receiver asks for its address lives.)
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
