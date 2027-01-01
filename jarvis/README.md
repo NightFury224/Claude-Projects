@@ -43,7 +43,9 @@ python3 ~/jarvis/receiver.py          # first run: creates the token, shows the 
 cat ~/.config/jarvis/token            # you'll paste this into the app
 ```
 
-Run it permanently with systemd (the unit assumes the user `ved`; edit it if yours differs):
+Run it permanently with systemd (the unit assumes the Pi user `voldemort`; edit it if yours differs).
+On this Pi, follow its house rules while doing it: a `.bak-YYYY-MM-DD-HHMM` copy of anything replaced,
+a line in `~/pi-setup-log.md`, and a TALK post.
 
 ```bash
 sudo cp jarvis-receiver.service /etc/systemd/system/

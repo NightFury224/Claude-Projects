@@ -6,8 +6,8 @@ After=network-online.target tailscaled.service
 Wants=network-online.target
 
 [Service]
-User=ved
-ExecStart=/usr/bin/python3 /home/ved/jarvis/receiver.py
+User=voldemort
+ExecStart=/usr/bin/python3 /home/voldemort/jarvis/receiver.py
 Restart=always
 RestartSec=15
 # Light hardening. (Not ProtectSystem=strict: that would also lock /run, where the Tailscale socket
