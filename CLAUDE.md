@@ -92,8 +92,12 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
 - Models via `llm.py`: `claude -p --tools "" --strict-mcp-config --setting-sources local
   --no-session-persistence` from an empty folder (the Pi chats' hooks must not fire). Not `--bare`:
   bare mode ignores the subscription login and needs an API key.
-- Whisper quirk: with `multilingual=True` or `language="hi"`, `small` returns nothing or gibberish on
-  some Hindi; its silence check rejecting that is correct. Hindi engine = bake-off winner.
+- Speech engines (`jarvis/BAKEOFF.md`): `small` for English; Whisper-Hindi2Hinglish-Apex (CTranslate2
+  int8, built by the "Build Jarvis models" workflow into the `jarvis-models` release) for Hindi/mixed,
+  run with `language="en"` (with "hi" it garbles English) and once per speech turn (no fine timestamps).
+  Apex: ~4% spelling-independent errors on Hindi vs 43% for `small`, ~10x faster. Tara is best on Hindi
+  (1.9%) but ~6x slower: a later laptop/hosted "better pass", not the Pi.
+- Whisper-style decoders stop at ~440 tokens; Devanagari uses several per word, so feed them <=12 s pieces.
 - Tests: `cd jarvis/pi && python3 test_memory.py && NO_PROXY=127.0.0.1 python3 test_receiver.py &&
   NO_PROXY=127.0.0.1 python3 test_ask.py && python3 test_mcp.py && NO_PROXY=127.0.0.1 python3
   test_telegram.py`; `test_transcriber.py` needs faster-whisper, sherpa-onnx, the speaker model and audio.

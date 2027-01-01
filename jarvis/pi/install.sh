@@ -18,6 +18,9 @@ ME="${USER:-$(id -un)}"
 REV="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 SPEAKER_MODEL="3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
 SPEAKER_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/$SPEAKER_MODEL"
+# Hindi and Hinglish: Oriserve's Whisper-Hindi2Hinglish-Apex (Apache-2.0), converted by this repo's
+# "Build Jarvis models" workflow. It won the bake-off: ~4% errors on Hindi where Whisper small had ~43%.
+APEX_URL="https://github.com/NightFury224/Claude-Projects/releases/download/jarvis-models/apex-ct2-int8.tar.gz"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 [ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not root."; exit 1; }
@@ -28,7 +31,7 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "Needs P
 python3 -c 'import sqlite3; sqlite3.connect(":memory:").execute("CREATE VIRTUAL TABLE t USING fts5(x)")' \
   || { echo "This Python's SQLite lacks FTS5 full-text search."; exit 1; }
 FREE_MB=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
-[ "$FREE_MB" -gt 2500 ] || { echo "Only ${FREE_MB} MB free; Jarvis needs about 1.5 GB for models plus room for audio."; exit 1; }
+[ "$FREE_MB" -gt 3500 ] || { echo "Only ${FREE_MB} MB free; Jarvis needs about 2.5 GB for models plus room for audio."; exit 1; }
 
 say "1/5  Files -> $DEST (backups of replaced files in $DEST/.bak)"
 mkdir -p "$DEST/.bak" "$UNITS"
@@ -56,11 +59,18 @@ say "2/5  Python packages in $DEST/venv (faster-whisper, sherpa-onnx; ~100 MB, r
 "$DEST/venv/bin/pip" install -q --upgrade pip
 "$DEST/venv/bin/pip" install -q "faster-whisper==1.2.1" "sherpa-onnx==2.0.4" numpy
 
-say "3/5  Models (speaker model 29 MB; Whisper small ~480 MB, once)"
+say "3/5  Models (speaker 29 MB, Whisper small ~480 MB, Hinglish Apex ~780 MB; downloaded once)"
 mkdir -p "$DEST/models"
 if [ ! -s "$DEST/models/$SPEAKER_MODEL" ]; then
   curl -fL --retry 3 -o "$DEST/models/$SPEAKER_MODEL.part" "$SPEAKER_URL"
   mv "$DEST/models/$SPEAKER_MODEL.part" "$DEST/models/$SPEAKER_MODEL"
+fi
+if [ ! -s "$DEST/models/apex-ct2-int8/model.bin" ]; then
+  curl -fL --retry 3 -o "$DEST/models/apex-ct2-int8.tar.gz" "$APEX_URL"
+  curl -fsL --retry 3 -o "$DEST/models/apex-ct2-int8.tar.gz.sha256" "$APEX_URL.sha256"
+  (cd "$DEST/models" && sha256sum -c apex-ct2-int8.tar.gz.sha256) || { echo "Apex download damaged; run again."; exit 1; }
+  tar -xzf "$DEST/models/apex-ct2-int8.tar.gz" -C "$DEST/models"
+  rm -f "$DEST/models/apex-ct2-int8.tar.gz" "$DEST/models/apex-ct2-int8.tar.gz.sha256"
 fi
 "$DEST/venv/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("small", device="cpu", compute_type="int8")' \
   2>&1 | grep -v -i warn || true

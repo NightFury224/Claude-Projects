@@ -46,17 +46,86 @@ def log(*parts):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), *parts, file=sys.stderr, flush=True)
 
 
-class Engines:
-    """faster-whisper models, loaded on first use and kept. The English model also detects language."""
+def turns(audio, regions, limit=12.0, min_len=1.5):
+    """Speech regions as transcript turns for engines without timestamps: each region is a turn,
+    scraps under min_len join their neighbour, anything over limit seconds is split. 12 s, not 30:
+    these decoders stop at ~440 tokens, and dense Hindi in Devanagari reaches that in under 30 s."""
+    out = []
+    for s, e in regions:
+        if out and (e - s < min_len or s - out[-1][1] < 0.3) and e - out[-1][0] <= limit:
+            out[-1] = (out[-1][0], e)
+            continue
+        while e - s > limit:
+            out.append((s, s + limit))
+            s += limit
+        out.append((s, e))
+    return out
 
-    def __init__(self, cfg):
-        self.cfg, self.models = cfg, {}
+
+class QwenASREngine:
+    """Srota and other Qwen3-ASR models (pip install qwen-asr; needs PyTorch)."""
+
+    def __init__(self, model, threads):
+        import torch
+        from qwen_asr import Qwen3ASRModel
+        torch.set_num_threads(threads)
+        self.model = Qwen3ASRModel.from_pretrained(model, dtype=torch.float32, device_map="cpu")
+
+    def transcribe(self, audio, regions, **_):
+        out = []
+        for s, e in turns(audio, regions):
+            res = self.model.transcribe(audio=(audio[int(s * SR):int(e * SR)], SR), language=None)
+            out.append((s, e, res[0].text.strip()))
+        return out
+
+
+class MixedCodeEngine:
+    """Tara-style Whisper models with a <|mixedcode|> token after the language (English words stay in
+    Latin script). Driven through CTranslate2 directly, since faster-whisper can't place that token."""
+
+    def __init__(self, path, threads):
+        import ctranslate2
+        from faster_whisper.feature_extractor import FeatureExtractor
+        from tokenizers import Tokenizer
+        self.ct2 = ctranslate2
+        self.model = ctranslate2.models.Whisper(str(path), device="cpu", compute_type="int8", intra_threads=threads)
+        self.tok = Tokenizer.from_file(f"{path}/tokenizer.json")
+        self.prompt = [self.tok.token_to_id(t) for t in ("<|startoftranscript|>", "<|hi|>", "<|mixedcode|>",
+                                                          "<|transcribe|>", "<|notimestamps|>")]
+        self.features = FeatureExtractor(feature_size=self.model.n_mels)
+
+    def transcribe(self, audio, regions, **_):
+        out = []
+        for s, e in turns(audio, regions):
+            piece = audio[int(s * SR):int(e * SR)]
+            feats = self.features(np.pad(piece, (0, max(0, 30 * SR - len(piece)))))[:, :3000]
+            res = self.model.generate(self.ct2.StorageView.from_array(feats[None].astype(np.float32)),
+                                      [self.prompt], beam_size=1, max_length=440)
+            out.append((s, e, self.tok.decode(res[0].sequences_ids[0], skip_special_tokens=True).strip()))
+        return out
+
+
+class Engines:
+    """Speech-to-text engines, loaded on first use and kept. The English engine (faster-whisper)
+    also detects the language. An engine's "kind" is faster-whisper (default), qwen-asr or mixedcode."""
+
+    def __init__(self, cfg, home=HOME):
+        self.cfg, self.models, self.home = cfg, {}, Path(home)
+
+    def resolve(self, name):
+        """A model folder relative to ~/jarvis, an absolute folder, or a faster-whisper model name."""
+        for path in (self.home / name, Path(name).expanduser()):
+            if path.exists():
+                return str(path)
+        return None if "/" in name else name
 
     def _model(self, name):
         if name not in self.models:
             from faster_whisper import WhisperModel
-            path = Path(name).expanduser()
-            ref = str(path) if path.exists() else name
+            ref = self.resolve(name)
+            if ref is None:
+                log(f"model folder {name} not found; using Whisper small instead (run install.sh)")
+                ref = "small"
             self.models[name] = WhisperModel(ref, device="cpu", compute_type="int8",
                                              cpu_threads=self.cfg["threads"])
         return self.models[name]
@@ -71,11 +140,35 @@ class Engines:
         lang, prob = self.detect(audio, regions)
         key = "en" if lang == "en" and prob >= 0.6 else "hi"
         engine = dict(self.cfg["engines"][key])
+        if key == "hi" and engine.get("kind", "faster-whisper") == "faster-whisper" \
+                and self.resolve(engine["model"]) is None:
+            engine = {"model": self.cfg["engines"]["en"]["model"]}   # missing model: still transcribe
         opts = {**FIXED, **{k: v for k, v in engine.items() if k != "model"}}
         if key == "en":
             opts.setdefault("language", "en")
-        else:
+        elif "language" not in opts:
             opts.setdefault("multilingual", True)  # per-segment language: handles switching mid-talk
+        kind = engine.get("kind", "faster-whisper")
+        if kind != "faster-whisper":
+            if engine["model"] not in self.models:
+                cls = QwenASREngine if kind == "qwen-asr" else MixedCodeEngine
+                path = Path(engine["model"]).expanduser()
+                self.models[engine["model"]] = cls(str(path) if path.exists() else engine["model"],
+                                                   self.cfg["threads"])
+            lines = self.models[engine["model"]].transcribe(audio, regions)
+            return "hi", [(s, e, t) for s, e, t in lines if t and not hallucinated(t, None)]
+        opts.pop("kind", None)
+        if opts.pop("per_turn", False):
+            # Models without fine timestamps (Apex) give one line per 30 s window; one call per speech
+            # turn keeps lines short enough for the voice print to say who spoke each one.
+            opts.update(vad_filter=False, without_timestamps=True)
+            out = []
+            for s, e in turns(audio, regions):
+                segments, _ = self._model(engine["model"]).transcribe(audio[int(s * SR):int(e * SR)], **opts)
+                text = " ".join(seg.text.strip() for seg in segments).strip()
+                if text and not hallucinated(text, None) and text.lower() != "nan":
+                    out.append((s, e, text))
+            return (lang if key == "en" else "hi"), out
         segments, _ = self._model(engine["model"]).transcribe(audio, **opts)
         out = []
         for s in segments:
@@ -119,7 +212,7 @@ class Transcriber:
             (self.home / d).mkdir(parents=True, exist_ok=True)
         self.mem = Memory(self.home / "memory.db", gap_ms=self.cfg["conversation_gap_min"] * 60_000,
                           me_min_ms=int(self.cfg["me_min_seconds"] * 1000))
-        self.engines = Engines(self.cfg)
+        self.engines = Engines(self.cfg, self.home)
         model = self.home / self.cfg["speaker_model"]
         self.voice = VoicePrint(model, threads=self.cfg["threads"]) if model.exists() else None
         self.voiceprint_path = self.home / "voiceprint.npy"

@@ -31,6 +31,9 @@ class TranscriberTest(unittest.TestCase):
         home = Path(cls.dir.name)
         (home / "models").mkdir()
         shutil.copy(MODEL, home / "models" / MODEL.name)
+        apex = Path(os.environ.get("JARVIS_APEX_MODEL", ""))
+        if (apex / "model.bin").exists():      # the real Hindi engine; without it, small stands in
+            (home / "models" / "apex-ct2-int8").symlink_to(apex)
         import common
         cfg = common.config()
         cfg["speaker_model"] = f"models/{MODEL.name}"

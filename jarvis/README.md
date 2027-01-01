@@ -14,8 +14,9 @@ Code; **not yet run on the Pi or your phone**.
    use, and you can replay them.
 5. **Approvals**: a Pi chat's permission request can arrive on your phone with Allow / Deny.
 
-Hindi quality is the open question: Whisper `small` is good at English (about 5 errors per 100 words)
-and poor at Hindi. A bake-off of Hinglish models picks the Hindi engine (see `pi/common.py`, `engines`).
+Speech engines (see `BAKEOFF.md`): Whisper `small` for English, and Whisper-Hindi2Hinglish-Apex for Hindi
+and mixed speech, which writes Hindi in Latin letters ("main kal lab mein tha"). On test audio in the
+phone's format Apex made about 4 errors per 100 on Hindi, where `small` made 43.
 
 ---
 
@@ -63,7 +64,8 @@ cd ~/src/Claude-Projects/jarvis/pi && ./install.sh
 ```
 
 It copies the files to `~/jarvis`, makes a Python venv (faster-whisper, sherpa-onnx: ready-made for the
-Pi), downloads the speaker model (29 MB) and Whisper `small` (~480 MB), and starts systemd **user**
+Pi), downloads the speaker model (29 MB), Whisper `small` (~480 MB) and the Hinglish model Apex (~780 MB,
+converted by this repo's CI), and starts systemd **user**
 services: `jarvis-server` (port 8770, Tailscale IP only), `jarvis-transcriber`, `jarvis-notes.timer`
 (hourly) and, once its token exists, `jarvis-telegram`. It follows the Pi's house rules: `.bak` copies of
 anything replaced and a line in `~/pi-setup-log.md`. Run it again to update. `pi/HANDOFF.md` has
@@ -121,7 +123,8 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 - **"Upload on Wi-Fi only"** relies on Tailscale reporting the Wi-Fi as unmetered. If chunks wait
   forever while you're on Wi-Fi, turn that switch off.
 - **Silence is uploaded too** (~14 MB an hour). The Pi discards it; trimming on the phone would save data.
-- **Hindi transcripts are poor with Whisper `small`** until the Hinglish bake-off picks a better engine.
+- **Hindi is written in Latin letters** (Apex's style), so search for Hindi words the way you'd type
+  them in English letters. Speed on the Pi itself is not yet measured.
 - **The voice threshold (0.4) was calibrated on two test speakers**, not your voice and phone. After a
   day, run `transcriber.py calibrate` and adjust `me_threshold` if needed.
 - Audio is AAC, 16 kHz mono, 32 kbps: a clean format for speech recognition, unlike a 24 kbps MP3.
@@ -141,5 +144,6 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 | `pi/mcp_server.py` | Your memory for Claude chats on the Pi (MCP over stdio). |
 | `pi/telegram_bot.py`, `pi/approve_hook.py` | Telegram front door; phone approvals for Claude Code. |
 | `pi/common.py` | Paths and settings (defaults, `~/jarvis/config.json` overrides). |
+| `BAKEOFF.md` | How the speech models were chosen, with results. |
 | `pi/systemd/` | The user units. |
 | `pi/test_*.py` | Tests. Stdlib ones: `python3 test_memory.py` etc.; `test_transcriber.py` needs the venv and audio. |

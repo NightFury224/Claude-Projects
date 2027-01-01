@@ -32,9 +32,13 @@ DEFAULTS = {
     "threads": 3,                    # leave one core for everything else on the Pi
     "max_temp_c": 70,                # pause transcription above this
     "speaker_model": "models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
-    "engines": {                     # faster-whisper model name or a converted model folder
+    "engines": {                     # faster-whisper model name, or a folder (relative to ~/jarvis)
         "en": {"model": "small"},
-        "hi": {"model": "small"},    # replaced by the Hinglish bake-off winner
+        # Hindi and mixed speech: Whisper-Hindi2Hinglish-Apex, the bake-off winner. It writes Hindi in
+        # Latin letters ("main kal lab mein tha"), which also makes it fast. language "en" is its
+        # working mode: "hi" turns English into garbage. per_turn: it has no fine timestamps, so it
+        # runs once per speech turn. Falls back to small if the folder is missing.
+        "hi": {"model": "models/apex-ct2-int8", "language": "en", "per_turn": True},
     },
     "llm": {"order": ["claude", "gemini"], "claude_model": "sonnet", "timeout_s": 180},
 }
