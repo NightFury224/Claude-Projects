@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Jarvis on Telegram: ask your memory, save notes and voice memos, and approve Pi chats' actions.
+
+It only ever answers you. On first start (no owner saved) it writes a one-time pairing code to
+~/.config/jarvis/telegram_pair_code, readable only by you; send "/pair CODE" to the bot from your
+own Telegram account. Everyone else is ignored silently. The code is never sent anywhere.
+
+It polls Telegram (outgoing connections only), so it needs no open port.
+
+Messages:
+  any question              answered from your memory, with the moments it used
+  /remember TEXT            saved as a note (also: "remember ...")
+  voice note                saved as a memo, transcribed on the Pi, and read back to you
+  /search WORDS             matching moments
+  /today                    today's conversations
+  /promises                 open promises
+  /forget N                 delete the last N minutes (asks you to confirm)
+  /status                   how the Pi and the memory are doing
+Approvals: approve_hook.py (a Claude Code hook) drops requests in ~/jarvis/approvals/; they arrive
+here with Allow / Deny buttons, and only your taps count.
+
+Setup: put the bot token from @BotFather in ~/.config/jarvis/telegram_token (mode 600).
+"""
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from common import HOME, SECRETS, config, now_ms, read_secret, stamp, write_secret
+from memory import Memory
+
+API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
+HELP = ("I'm Jarvis. Ask me anything about what you've said or heard, and I'll answer from your memory.\n"
+        "/remember TEXT — save a note (or send a voice note)\n/search WORDS — find moments\n"
+        "/today — today's conversations\n/promises — open promises\n/forget N — delete the last N minutes\n"
+        "/status — how the Pi is doing")
+
+
+def log(*parts):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *parts, file=sys.stderr, flush=True)
+
+
+def describe(home, cfg):
+    """A few lines on how the Pi and the memory are doing."""
+    import shutil
+    free = shutil.disk_usage(home).free // (1024 * 1024)
+    try:
+        temp = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    except (OSError, ValueError):
+        temp = None
+    lines = [f"Disk free: {free / 1024:.1f} GB" + (f" · CPU {temp:.0f} °C" if temp else ""),
+             f"Waiting to transcribe: {len(list((home / 'inbox').glob('*.aac')))} chunks"
+             f" · parked: {len(list((home / 'pending').glob('*.aac')))}",
+             "Your voice: " + ("enrolled" if (home / "voiceprint.npy").exists() else
+                               "NOT enrolled yet (tap 'Teach it my voice' in the app)")]
+    if (home / "memory.db").exists():
+        mem = Memory(home / "memory.db")
+        st = mem.stats()
+        last = mem.db.execute("SELECT MAX(processed_ms) FROM chunks").fetchone()[0]
+        mem.close()
+        lines.append(f"Memory: {st['conversations']} conversations, {st['lines']} lines, {st['facts']} facts")
+        lines.append(f"Chunks: {st['chunks_kept']} kept, {st['chunks_dropped']} others-only deleted, "
+                     f"{st['chunks_silent']} silent")
+        if last:
+            lines.append(f"Last transcribed: {stamp(last, cfg)}")
+    return "\n".join(lines)
+
+
+class Telegram:
+    def __init__(self, token, api=API):
+        self.base, self.files = f"{api}/bot{token}/", f"{api}/file/bot{token}/"
+
+    def call(self, method, http_timeout=70, **params):
+        data = json.dumps(params).encode()
+        req = urllib.request.Request(self.base + method, data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=http_timeout) as r:
+            body = json.load(r)
+        if not body.get("ok"):
+            raise RuntimeError(f"Telegram {method}: {body.get('description')}")
+        return body["result"]
+
+    def download(self, file_id):
+        path = self.call("getFile", file_id=file_id)["file_path"]
+        with urllib.request.urlopen(self.files + urllib.parse.quote(path), timeout=60) as r:
+            return r.read()
+
+
+class Bot:
+    def __init__(self, tg, home=HOME, cfg=None):
+        self.tg, self.home, self.cfg = tg, Path(home), cfg or config()
+        self.owner = read_secret("telegram_owner")
+        self.offset, self.bad_codes = 0, 0
+        self.memos = {}            # memo file stem -> chat id, waiting for its transcript
+        self.approvals = {}        # request id -> message id
+        (self.home / "approvals").mkdir(parents=True, exist_ok=True)
+        (self.home / "memos").mkdir(parents=True, exist_ok=True)
+        if not self.owner:
+            code = read_secret("telegram_pair_code")
+            if not code:
+                code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+                write_secret("telegram_pair_code", code)
+            log(f"not paired yet: send /pair followed by the code in {SECRETS / 'telegram_pair_code'} to your bot")
+
+    def memory(self):
+        return Memory(self.home / "memory.db", gap_ms=self.cfg["conversation_gap_min"] * 60_000)
+
+    def send(self, chat, text, **extra):
+        return self.tg.call("sendMessage", chat_id=int(chat), text=text[:4000], **extra)
+
+    # ------------------------------------------------------------------ updates
+    def poll(self, timeout=50):
+        updates = self.tg.call("getUpdates", http_timeout=timeout + 20, offset=self.offset, timeout=timeout,
+                               allowed_updates=["message", "callback_query"])
+        for u in updates:
+            self.offset = u["update_id"] + 1
+            try:
+                if "callback_query" in u:
+                    self.on_callback(u["callback_query"])
+                elif "message" in u:
+                    self.on_message(u["message"])
+            except Exception as e:  # noqa: BLE001 - one bad update must not stop the bot
+                log("update failed:", e)
+
+    def is_owner(self, user):
+        return bool(self.owner) and str(user.get("id")) == self.owner
+
+    def on_message(self, m):
+        chat, user = m["chat"], m.get("from", {})
+        text = (m.get("text") or m.get("caption") or "").strip()
+        if not self.owner:
+            return self.try_pair(chat, user, text)
+        if not self.is_owner(user) or chat.get("type") != "private":
+            return  # strangers and groups get nothing, not even an error
+        if m.get("voice") or m.get("audio"):
+            return self.save_memo(chat["id"], (m.get("voice") or m.get("audio"))["file_id"])
+        if not text:
+            return
+        cmd, _, rest = text.partition(" ")
+        cmd = cmd.split("@")[0].lower()
+        if cmd in ("/start", "/help"):
+            self.send(chat["id"], HELP)
+        elif cmd == "/remember" or text.lower().startswith("remember "):
+            note = rest if cmd == "/remember" else text[len("remember "):]
+            self.remember(chat["id"], note)
+        elif m.get("forward_origin") or m.get("forward_date"):
+            self.remember(chat["id"], f"Forwarded: {text}")
+        elif cmd == "/search":
+            self.search(chat["id"], rest)
+        elif cmd == "/today":
+            self.today(chat["id"])
+        elif cmd == "/promises":
+            self.promises(chat["id"])
+        elif cmd == "/forget":
+            self.ask_forget(chat["id"], rest)
+        elif cmd == "/status":
+            self.status(chat["id"])
+        else:
+            threading.Thread(target=self.answer, args=(chat["id"], text), daemon=True).start()
+
+    def try_pair(self, chat, user, text):
+        code = read_secret("telegram_pair_code")
+        parts = text.split()
+        if len(parts) != 2 or parts[0].lower() != "/pair" or not code or self.bad_codes >= 10:
+            return
+        if secrets.compare_digest(parts[1].upper(), code) and chat.get("type") == "private":
+            write_secret("telegram_owner", str(user["id"]))
+            (SECRETS / "telegram_pair_code").unlink(missing_ok=True)
+            self.owner = str(user["id"])
+            log(f"paired with Telegram user {self.owner}")
+            self.send(chat["id"], "Paired. I'll only ever answer you.\n\n" + HELP)
+        else:
+            self.bad_codes += 1
+            log(f"wrong pairing code ({self.bad_codes}/10)")
+
+    # ------------------------------------------------------------------ actions
+    def remember(self, chat, note):
+        note = note.strip()
+        if not note:
+            return self.send(chat, "What should I remember? /remember TEXT")
+        mem = self.memory()
+        mem.add_note(note[:4000], now_ms(), source="note-telegram")
+        mem.close()
+        self.send(chat, "Saved.")
+
+    def save_memo(self, chat, file_id):
+        data = self.tg.download(file_id)
+        stem = f"{now_ms()}_telegram"
+        temp = self.home / "memos" / f".{stem}.part"
+        temp.write_bytes(data)
+        os.replace(temp, self.home / "memos" / f"{stem}.ogg")
+        self.memos[stem] = chat
+        self.send(chat, "Got it. I'll send you the words once the Pi has written them down.")
+
+    def answer(self, chat, question):
+        from ask import answer
+        try:
+            self.tg.call("sendChatAction", chat_id=int(chat), action="typing")
+        except Exception:  # noqa: BLE001
+            pass
+        mem = self.memory()
+        try:
+            result = answer(mem, question, self.cfg)
+        finally:
+            mem.close()
+        out = [result["answer"]]
+        for c in result["citations"][:4]:
+            who = {"me": "you", "other": "someone"}.get(c["speaker"], "note") if c["source"] == "audio" else "note"
+            out.append(f"• {c['time']} — {who}: {c['text'][:160]}")
+        self.send(chat, "\n".join(out))
+
+    def search(self, chat, words):
+        mem = self.memory()
+        rows = mem.search(words, limit=8)
+        mem.close()
+        if not rows:
+            return self.send(chat, "Nothing matches.")
+        self.send(chat, "\n".join(f"• {stamp(r['start_ms'], self.cfg)} — "
+                                  f"{'you' if r['speaker'] == 'me' else 'someone'}: {r['text'][:200]}" for r in rows))
+
+    def today(self, chat):
+        from datetime import datetime
+        from common import tz
+        start = datetime.now(tz(self.cfg)).replace(hour=0, minute=0, second=0, microsecond=0)
+        mem = self.memory()
+        convs = mem.conversations(since_ms=int(start.timestamp() * 1000))
+        mem.close()
+        if not convs:
+            return self.send(chat, "No conversations kept today yet.")
+        self.send(chat, "\n".join(f"• {stamp(c['start_ms'], self.cfg)[-5:]} {c.get('title') or 'conversation'}"
+                                  + (f" — {c['summary']}" if c.get("summary") else "") for c in reversed(convs)))
+
+    def promises(self, chat):
+        mem = self.memory()
+        rows = mem.open_promises()
+        mem.close()
+        self.send(chat, "\n".join(f"• {p['statement']}" + (f" (due {stamp(p['due_ms'], self.cfg)})"
+                                                           if p.get("due_ms") else "") for p in rows)
+                  or "No open promises.")
+
+    def ask_forget(self, chat, arg):
+        if not arg.strip().isdigit() or not 0 < int(arg) <= 1440:
+            return self.send(chat, "Usage: /forget N   (minutes, 1 to 1440)")
+        n = int(arg)
+        self.send(chat, f"Delete everything from the last {n} minutes, audio and transcripts?",
+                  reply_markup={"inline_keyboard": [[{"text": f"Delete {n} min", "callback_data": f"fg:{n}"},
+                                                     {"text": "Cancel", "callback_data": "fg:0"}]]})
+
+    def forget(self, minutes):
+        import re as _re
+        to_ms = now_ms() + 60_000
+        from_ms = to_ms - minutes * 60_000 - 60_000
+        mem = self.memory()
+        n, paths = mem.forget(from_ms, to_ms)
+        mem.close()
+        for folder in ("inbox", "pending"):
+            for f in (self.home / folder).glob("*.aac"):
+                m = _re.match(r"(\d{10,16})_(\d{1,9})$", f.stem)
+                if m and int(m.group(1)) < to_ms and int(m.group(1)) + int(m.group(2)) >= from_ms:
+                    paths.append(str(f))
+        for p in paths:
+            Path(p).unlink(missing_ok=True)
+        return n, len(paths)
+
+    def status(self, chat):
+        self.send(chat, describe(self.home, self.cfg))
+
+    # ------------------------------------------------------------------ buttons
+    def on_callback(self, q):
+        if not self.is_owner(q.get("from", {})):
+            return  # only your own taps count
+        data = q.get("data", "")
+        msg = q.get("message") or {}
+        reply = "Done."
+        if data.startswith("fg:"):
+            n = int(data[3:])
+            if n:
+                lines, audio = self.forget(n)
+                reply = f"Deleted {lines} lines and {audio} audio files from the last {n} minutes."
+            else:
+                reply = "Cancelled."
+        elif data.startswith("ap:"):
+            _, rid, decision = data.split(":")
+            reply = self.decide(rid, decision)
+        self.tg.call("answerCallbackQuery", callback_query_id=q["id"], text=reply[:190])
+        if msg:
+            self.tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"],
+                         text=(msg.get("text") or "") + f"\n\n→ {reply}")
+
+    def decide(self, rid, decision):
+        if not re.fullmatch(r"[0-9a-f]{16,32}", rid) or decision not in ("allow", "deny"):
+            return "Not a valid request."
+        req = self.home / "approvals" / f"{rid}.json"
+        if not req.exists():
+            return "Too late: that request has expired."
+        out = self.home / "approvals" / f"{rid}.decision"
+        temp = out.with_suffix(".tmp")
+        temp.write_text(decision)
+        os.replace(temp, out)
+        return "Allowed." if decision == "allow" else "Denied."
+
+    # ------------------------------------------------------------------ background checks
+    def check_approvals(self):
+        if not self.owner:
+            return
+        for req in sorted((self.home / "approvals").glob("*.json")):
+            rid = req.stem
+            if rid in self.approvals:
+                continue
+            try:
+                info = json.loads(req.read_text())
+            except ValueError:
+                continue
+            msg = self.send(self.owner, f"Approve? {info.get('where', 'A Pi chat')} wants to use "
+                                        f"{info.get('tool', '?')}:\n{info.get('summary', '')}",
+                            reply_markup={"inline_keyboard": [[{"text": "Allow", "callback_data": f"ap:{rid}:allow"},
+                                                               {"text": "Deny", "callback_data": f"ap:{rid}:deny"}]]})
+            self.approvals[rid] = msg["message_id"]
+        for rid, mid in list(self.approvals.items()):
+            if not (self.home / "approvals" / f"{rid}.json").exists():   # the hook finished or gave up
+                del self.approvals[rid]
+
+    def check_memos(self):
+        for stem, chat in list(self.memos.items()):
+            done = self.home / "memos" / "done" / f"{stem}.json"
+            if done.exists():
+                text = json.loads(done.read_text()).get("text") or "(I couldn't make out any words.)"
+                self.send(chat, f"Saved your voice note: {text}")
+                del self.memos[stem]
+
+    def run(self):
+        log("Jarvis Telegram bot running")
+        while True:
+            try:
+                (self.home / "approvals" / ".bot_alive").touch()   # lets approve_hook.py know we're here
+                self.check_approvals()
+                self.check_memos()
+                self.poll(timeout=5 if (self.approvals or self.memos) else 25)
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                log("network:", e)
+                time.sleep(15)
+            except RuntimeError as e:
+                log(e)
+                time.sleep(30)
+
+
+def main():
+    token = read_secret("telegram_token")
+    if not token:
+        raise SystemExit(f"No bot token: put the token from @BotFather in {SECRETS / 'telegram_token'}")
+    Bot(Telegram(token)).run()
+
+
+if __name__ == "__main__":
+    main()
