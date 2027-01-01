@@ -1,0 +1,15 @@
+# Jarvis transcriber: turns audio into speaker-labelled memory. Low priority, 3 cores, pauses when hot.
+[Unit]
+Description=Jarvis transcriber
+
+[Service]
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/transcriber.py
+WorkingDirectory=%h/jarvis
+Nice=10
+IOSchedulingClass=idle
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

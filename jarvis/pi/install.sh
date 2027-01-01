@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Install or update Jarvis on the Pi, as your normal user (no sudo). Safe to run again for updates.
+#
+#   git clone -b claude/funny-newton-ouudph https://github.com/NightFury224/Claude-Projects.git
+#   cd Claude-Projects/jarvis/pi && ./install.sh
+#
+# Follows the Pi's house rules: every file it replaces is first copied to
+# ~/jarvis/.bak/NAME.bak-YYYY-MM-DD-HHMM, and one line is added to ~/pi-setup-log.md.
+# It does NOT register the MCP server or the approval hook: those change your Claude Code settings,
+# so it prints the commands instead.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")" && pwd)"
+DEST="$HOME/jarvis"
+UNITS="$HOME/.config/systemd/user"
+STAMP="$(date +%Y-%m-%d-%H%M)"
+ME="${USER:-$(id -un)}"
+REV="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+SPEAKER_MODEL="3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+SPEAKER_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/$SPEAKER_MODEL"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+[ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not root."; exit 1; }
+for tool in python3 ffmpeg tailscale; do
+  command -v "$tool" >/dev/null || { echo "Missing: $tool"; exit 1; }
+done
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "Needs Python 3.10 or newer."; exit 1; }
+python3 -c 'import sqlite3; sqlite3.connect(":memory:").execute("CREATE VIRTUAL TABLE t USING fts5(x)")' \
+  || { echo "This Python's SQLite lacks FTS5 full-text search."; exit 1; }
+FREE_MB=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
+[ "$FREE_MB" -gt 2500 ] || { echo "Only ${FREE_MB} MB free; Jarvis needs about 1.5 GB for models plus room for audio."; exit 1; }
+
+say "1/5  Files -> $DEST (backups of replaced files in $DEST/.bak)"
+mkdir -p "$DEST/.bak" "$UNITS"
+changed=()
+backup_copy() {  # backup_copy SOURCE TARGET
+  if [ -e "$2" ] && ! cmp -s "$1" "$2"; then
+    cp -p "$2" "$DEST/.bak/$(basename "$2").bak-$STAMP"
+  fi
+  if ! cmp -s "$1" "$2" 2>/dev/null; then
+    cp "$1" "$2"
+    changed+=("$(basename "$2")")
+  fi
+}
+for f in "$SRC"/*.py; do
+  case "$(basename "$f")" in test_*) continue ;; esac
+  backup_copy "$f" "$DEST/$(basename "$f")"
+done
+chmod +x "$DEST"/*.py
+for f in "$SRC"/systemd/*; do
+  backup_copy "$f" "$UNITS/$(basename "$f")"
+done
+
+say "2/5  Python packages in $DEST/venv (faster-whisper, sherpa-onnx; ~100 MB, ready-made for the Pi)"
+[ -x "$DEST/venv/bin/python" ] || python3 -m venv "$DEST/venv"
+"$DEST/venv/bin/pip" install -q --upgrade pip
+"$DEST/venv/bin/pip" install -q "faster-whisper==1.2.1" "sherpa-onnx==2.0.4" numpy
+
+say "3/5  Models (speaker model 29 MB; Whisper small ~480 MB, once)"
+mkdir -p "$DEST/models"
+if [ ! -s "$DEST/models/$SPEAKER_MODEL" ]; then
+  curl -fL --retry 3 -o "$DEST/models/$SPEAKER_MODEL.part" "$SPEAKER_URL"
+  mv "$DEST/models/$SPEAKER_MODEL.part" "$DEST/models/$SPEAKER_MODEL"
+fi
+"$DEST/venv/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("small", device="cpu", compute_type="int8")' \
+  2>&1 | grep -v -i warn || true
+
+say "4/5  Services (systemd user units)"
+systemctl --user daemon-reload
+systemctl --user enable --now jarvis-server.service jarvis-transcriber.service jarvis-notes.timer
+systemctl --user restart jarvis-server.service jarvis-transcriber.service
+if [ -s "$HOME/.config/jarvis/telegram_token" ]; then
+  systemctl --user enable --now jarvis-telegram.service
+  systemctl --user restart jarvis-telegram.service
+fi
+if [ "$(loginctl show-user "$ME" -p Linger --value 2>/dev/null)" != "yes" ]; then
+  echo "NOTE: user services stop when you log out. Once, run:  sudo loginctl enable-linger $ME"
+fi
+sleep 3
+systemctl --user --no-pager --lines=0 status jarvis-server.service jarvis-transcriber.service | grep -E "●|Active:" || true
+
+say "5/5  Setup log"
+printf -- '- %s  Jarvis install/update (git %s): changed %s. Backups in ~/jarvis/.bak/*.bak-%s. Units in ~/.config/systemd/user/jarvis-*.\n' \
+  "$(date '+%Y-%m-%d %H:%M')" "$REV" "${changed[*]:-nothing}" "$STAMP" >> "$HOME/pi-setup-log.md"
+echo "Added a line to ~/pi-setup-log.md (remember the TALK post)."
+
+HOST=$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || echo "this-pi.ts.net")
+cat <<EOF
+
+Done. Next steps:
+  • Phone app → Pi address:  http://$HOST:8770
+               token:        cat ~/.config/jarvis/token
+  • Phone app → "Teach it my voice". Nothing is transcribed until your voice is enrolled.
+  • Telegram: make a bot with @BotFather, then
+        printf '%s\n' 'BOT_TOKEN' > ~/.config/jarvis/telegram_token && chmod 600 ~/.config/jarvis/telegram_token
+        ./install.sh            # starts the bot
+        cat ~/.config/jarvis/telegram_pair_code   # then send /pair CODE to your bot
+  • Memory for every Claude chat on the Pi (changes ~/.claude.json; your call):
+        claude mcp add --scope user jarvis -- python3 $DEST/mcp_server.py
+  • Approvals on your phone for one chat: see $DEST/approve_hook.py for the settings snippet.
+  • Logs:  journalctl --user -u jarvis-transcriber -f
+EOF

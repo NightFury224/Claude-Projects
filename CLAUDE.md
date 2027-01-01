@@ -80,6 +80,24 @@ Decisions already made — keep them:
 - The Pi's 900 mA supply (under-voltage resets) and 32 GB SD card (~7 GB free) are the real constraints.
 - Q&A answers come from Gemini/Claude, not the Pi's local Qwen 1.5B. The Pi does retrieval.
 
+M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not yet on the Pi):
+- Pi user is `voldemort`. Services are systemd **user** units installed by `jarvis/pi/install.sh` (no sudo),
+  which follows the Pi's house rules (`.bak` copies, `~/pi-setup-log.md` line). `HANDOFF.md` holds
+  paste-in instructions for the Pi chat, one approval per section; this session cannot message Pi chats.
+- Privacy gate: nothing transcribed before voice enrolment; speech without the owner's voice waits in
+  `pending/` untranscribed and is deleted unless the owner speaks within the 3-minute gap. Keep this.
+- Voice print: sherpa-onnx CAM++ (`3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx`), threshold 0.4
+  (other speakers scored <0.25, same speaker ~0.74 on test audio; only 2 test speakers, so recalibrate
+  with `transcriber.py calibrate` on real audio).
+- Models via `llm.py`: `claude -p --tools "" --strict-mcp-config --setting-sources local
+  --no-session-persistence` from an empty folder (the Pi chats' hooks must not fire). Not `--bare`:
+  bare mode ignores the subscription login and needs an API key.
+- Whisper quirk: with `multilingual=True` or `language="hi"`, `small` returns nothing or gibberish on
+  some Hindi; its silence check rejecting that is correct. Hindi engine = bake-off winner.
+- Tests: `cd jarvis/pi && python3 test_memory.py && NO_PROXY=127.0.0.1 python3 test_receiver.py &&
+  NO_PROXY=127.0.0.1 python3 test_ask.py && python3 test_mcp.py && NO_PROXY=127.0.0.1 python3
+  test_telegram.py`; `test_transcriber.py` needs faster-whisper, sherpa-onnx, the speaker model and audio.
+
 ## Other projects
 
 - `quiz-lights` — ESP32-C3 BLE firmware for the classroom light box (`quiz_lights_c3_ble.ino`).

@@ -1,0 +1,10 @@
+# Titles, summaries and facts for finished conversations (uses Claude on your plan).
+[Unit]
+Description=Jarvis conversation notes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/jarvis/notes.py
+WorkingDirectory=%h/jarvis
+Nice=10
+TimeoutStartSec=1h

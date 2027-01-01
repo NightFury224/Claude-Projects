@@ -1,0 +1,14 @@
+# Jarvis server: receives the phone's audio and answers questions. Tailscale address only.
+[Unit]
+Description=Jarvis server (Tailscale only)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/jarvis/receiver.py
+WorkingDirectory=%h/jarvis
+Restart=always
+RestartSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

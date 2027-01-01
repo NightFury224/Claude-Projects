@@ -3,13 +3,19 @@
 A personal memory assistant. Your phone listens, the Pi stores and transcribes, and later you can ask
 questions about past conversations.
 
-**Built so far:** step 1 of 3.
+**Built:** milestones M0 to M2 of the plan. Tested in the cloud, including real speech and real Claude
+Code; **not yet run on the Pi or your phone**.
 
-1. **Capture** (this folder): the phone app records in 5-minute chunks and uploads them to the Pi over
-   Tailscale; the Pi receiver stores them.
-2. **Transcription and speaker labels** (next): which model and where depends on the benchmark in
-   progress. English lecture audio is already accurate with `small` on the Pi; Hindi is not.
-3. **Ask-anything memory** (after that): search over transcripts on the Pi, answers from a stronger model.
+1. **Capture**: the phone app records in 5-minute chunks and uploads them to the Pi over Tailscale.
+2. **Transcripts**: the Pi skips silence, tells your voice from others, transcribes English and Hindi,
+   and groups lines into conversations. Only conversations you take part in are kept.
+3. **Memory**: full-text search, conversation notes and dated facts, promises.
+4. **Ask**: from the app, Telegram, or any Claude chat on the Pi (MCP). Answers cite the moments they
+   use, and you can replay them.
+5. **Approvals**: a Pi chat's permission request can arrive on your phone with Allow / Deny.
+
+Hindi quality is the open question: Whisper `small` is good at English (about 5 errors per 100 words)
+and poor at Hindi. A bake-off of Hinglish models picks the Hindi engine (see `pi/common.py`, `engines`).
 
 ---
 
@@ -28,6 +34,19 @@ These are on from day one, not bolted on later:
 - **Tailscale only**: the receiver listens on the Pi's Tailscale address, so it can't be reached from the
   LAN or the internet, and the blog's Funnel on port 443 doesn't expose it. Every request needs a token.
 
+On the Pi:
+
+- **Nothing is transcribed until your voice is enrolled** ("Teach it my voice" in the app).
+- **Only conversations you take part in are kept.** Speech with none of your voice waits untranscribed;
+  if you join within 3 minutes it becomes part of your conversation, otherwise it is deleted unheard.
+  A conversation that still has under 2 seconds of you is deleted, transcript and audio.
+- **Class mode** (`only_me_windows` in `~/jarvis/config.json`): inside those hours only your own lines
+  are stored.
+- **Raw audio is deleted after 3 days**; transcripts stay. **Forget the last N minutes** from the app or
+  Telegram deletes audio, transcripts and notes, including audio not yet transcribed.
+- **Cloud models see only what one question needs**: the matching moments, not your whole memory.
+  They run through Claude Code on your own plan.
+
 Before using it around other people, settle your own rules: who you record, how long raw audio is kept,
 and whether audio may ever go to a cloud service. Recording students (minors) in particular is better
 kept out of it — that's what quiet hours are for.
@@ -36,26 +55,29 @@ kept out of it — that's what quiet hours are for.
 
 ## 1. Set up the Pi
 
-Copy `pi/receiver.py` to the Pi as `~/jarvis/receiver.py`, then:
+On the Pi, as your normal user (no sudo):
 
 ```bash
-python3 ~/jarvis/receiver.py          # first run: creates the token, shows the address; Ctrl+C to stop
-cat ~/.config/jarvis/token            # you'll paste this into the app
+git clone -b claude/funny-newton-ouudph https://github.com/NightFury224/Claude-Projects.git ~/src/Claude-Projects
+cd ~/src/Claude-Projects/jarvis/pi && ./install.sh
 ```
 
-Run it permanently with systemd (the unit assumes the Pi user `voldemort`; edit it if yours differs).
-On this Pi, follow its house rules while doing it: a `.bak-YYYY-MM-DD-HHMM` copy of anything replaced,
-a line in `~/pi-setup-log.md`, and a TALK post.
+It copies the files to `~/jarvis`, makes a Python venv (faster-whisper, sherpa-onnx: ready-made for the
+Pi), downloads the speaker model (29 MB) and Whisper `small` (~480 MB), and starts systemd **user**
+services: `jarvis-server` (port 8770, Tailscale IP only), `jarvis-transcriber`, `jarvis-notes.timer`
+(hourly) and, once its token exists, `jarvis-telegram`. It follows the Pi's house rules: `.bak` copies of
+anything replaced and a line in `~/pi-setup-log.md`. Run it again to update. `pi/HANDOFF.md` has
+ready-to-paste instructions for the Pi chat, one approval per section.
 
 ```bash
-sudo cp jarvis-receiver.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now jarvis-receiver
-journalctl -u jarvis-receiver -f      # see uploads arrive
+cat ~/.config/jarvis/token                  # paste into the app
+journalctl --user -u jarvis-transcriber -f  # watch chunks being transcribed
+python3 ~/jarvis/notes.py show              # latest conversation notes and open promises
+~/jarvis/venv/bin/python ~/jarvis/transcriber.py calibrate   # after a day: tune the voice threshold
 ```
 
-Chunks land in `~/jarvis/inbox/` as `<start ms>_<duration ms>.aac`. The receiver refuses uploads when
-free space drops below 1.5 GB (the phone keeps them and retries), which matters on the 32 GB SD card.
+Settings live in `~/jarvis/config.json` (only what you change; defaults are in `pi/common.py`).
+The receiver refuses uploads when free space drops below 1.5 GB (the phone keeps them and retries).
 
 **Before relying on it, fix the Pi's power supply.** The current one negotiates only 900 mA and the Pi has
 had under-voltage resets; sustained recording and transcription will make that worse. The official 27 W
@@ -72,10 +94,24 @@ In the app:
 2. Set **Quiet hours** if you want them, then **Save settings**.
 3. Tap **Let Jarvis run in the background**, and also allow background activity in Realme's battery
    settings for Jarvis. Realme closes background apps aggressively otherwise.
-4. Tap **Start listening**. Allow the microphone and notifications.
-5. Add the **Jarvis** tile: pull down Quick Settings → edit (pencil) → drag *Jarvis* in.
+4. Tap **Teach it my voice** and talk for 30 seconds (English and Hindi, as you normally speak). Until
+   this is done the Pi transcribes nothing.
+5. Tap **Start listening**. Allow the microphone and notifications.
+6. Add the **Jarvis** tile: pull down Quick Settings → edit (pencil) → drag *Jarvis* in.
 
 Tailscale must be on on the phone for uploads. Chunks wait on the phone until it is.
+
+## 3. Ask it things
+
+- **App → Ask Jarvis**: type or tap 🎤. Tap a moment under the answer to hear it (for 3 days).
+  *Remember this* saves the text as a note; *Forget the last 10 minutes* deletes them.
+- **Telegram**: make a bot with @BotFather, save its token on the Pi
+  (`~/.config/jarvis/telegram_token`, mode 600), run `install.sh` again, then send
+  `/pair CODE` (from `~/.config/jarvis/telegram_pair_code`) to the bot. It answers only you.
+  Ask anything; voice notes are saved as memos; `/search`, `/today`, `/promises`, `/forget N`, `/status`.
+- **Any Claude chat on the Pi**: `claude mcp add --scope user jarvis -- python3 ~/jarvis/mcp_server.py`.
+- **Approvals on your phone**: the hook snippet at the top of `pi/approve_hook.py`, in one session's
+  `.claude/settings.local.json`. No answer in 5 minutes means the normal prompt decides, never yes.
 
 ## Known limits of this first version
 
@@ -84,8 +120,10 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
   start from boot; open Jarvis and tap Start.
 - **"Upload on Wi-Fi only"** relies on Tailscale reporting the Wi-Fi as unmetered. If chunks wait
   forever while you're on Wi-Fi, turn that switch off.
-- **Silence is uploaded too** (~14 MB an hour). Trimming silence on the phone would cut that a lot; for
-  now the Pi will do it before transcription.
+- **Silence is uploaded too** (~14 MB an hour). The Pi discards it; trimming on the phone would save data.
+- **Hindi transcripts are poor with Whisper `small`** until the Hinglish bake-off picks a better engine.
+- **The voice threshold (0.4) was calibrated on two test speakers**, not your voice and phone. After a
+  day, run `transcriber.py calibrate` and adjust `me_threshold` if needed.
 - Audio is AAC, 16 kHz mono, 32 kbps: a clean format for speech recognition, unlike a 24 kbps MP3.
 
 ## Files
@@ -93,6 +131,15 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 | Path | What it is |
 |---|---|
 | `android/` | The phone app (Kotlin, no libraries). Built by `.github/workflows/build-jarvis.yml`. |
-| `pi/receiver.py` | The upload receiver (Python standard library only). |
-| `pi/test_receiver.py` | Its tests: `cd pi && python3 -m unittest test_receiver` |
-| `pi/jarvis-receiver.service` | systemd unit for the receiver. |
+| `pi/install.sh` | Installs or updates everything on the Pi (user services, no sudo). |
+| `pi/HANDOFF.md` | Instructions to paste into the Pi chat, one approval per section. |
+| `pi/receiver.py` | The server: uploads, ask, search, replay, enrol, memo, forget (standard library). |
+| `pi/transcriber.py` | Silence, voice print, language, transcript, keep-or-drop. |
+| `pi/voice.py` | Decoding, speech detection, the voice print. |
+| `pi/memory.py` | The SQLite memory store with full-text search. |
+| `pi/ask.py`, `pi/notes.py`, `pi/llm.py` | Answers, conversation notes and facts, the model router. |
+| `pi/mcp_server.py` | Your memory for Claude chats on the Pi (MCP over stdio). |
+| `pi/telegram_bot.py`, `pi/approve_hook.py` | Telegram front door; phone approvals for Claude Code. |
+| `pi/common.py` | Paths and settings (defaults, `~/jarvis/config.json` overrides). |
+| `pi/systemd/` | The user units. |
+| `pi/test_*.py` | Tests. Stdlib ones: `python3 test_memory.py` etc.; `test_transcriber.py` needs the venv and audio. |

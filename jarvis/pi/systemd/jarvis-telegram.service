@@ -1,0 +1,15 @@
+# Jarvis on Telegram. Starts only once the bot token is saved.
+[Unit]
+Description=Jarvis Telegram bot
+After=network-online.target
+ConditionPathExists=%h/.config/jarvis/telegram_token
+
+[Service]
+ExecStart=/usr/bin/python3 %h/jarvis/telegram_bot.py
+WorkingDirectory=%h/jarvis
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
