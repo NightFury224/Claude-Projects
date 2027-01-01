@@ -1,0 +1,64 @@
+name: Build Jarvis models
+
+# Converts the Hinglish speech model for the Pi once, here, so the Pi doesn't have to install
+# PyTorch (~3.5 GB on a small SD card) to do it. Output: the "jarvis-models" release.
+# Whisper-Hindi2Hinglish-Apex is Apache-2.0 (Oriserve), built on Whisper large-v3-turbo (MIT).
+
+on:
+  push:
+    paths:
+      - ".github/workflows/build-jarvis-models.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  REPO: Oriserve/Whisper-Hindi2Hinglish-Apex
+  REVISION: f3214eed20b4e4d4144e739982d911f87b9cb223
+  OUT: apex-ct2-int8
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the converter
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install "transformers>=4.45,<5" "ctranslate2==4.9.5" "huggingface_hub<1.0"
+
+      - name: Convert to CTranslate2 int8
+        run: |
+          ct2-transformers-converter --model "$REPO" --revision "$REVISION" --output_dir "$OUT" \
+            --quantization int8 --copy_files tokenizer.json preprocessor_config.json
+          cat > "$OUT/NOTICE.md" <<EOF
+          # Whisper-Hindi2Hinglish-Apex, CTranslate2 int8
+
+          Converted for Jarvis from https://huggingface.co/$REPO at revision $REVISION with:
+          ct2-transformers-converter --quantization int8 --copy_files tokenizer.json preprocessor_config.json
+
+          Original model by Oriserve, licensed Apache-2.0
+          (https://www.apache.org/licenses/LICENSE-2.0). Based on openai/whisper-large-v3-turbo (MIT).
+          Only the weight format changed (CTranslate2, int8 quantisation).
+          EOF
+          tar -czf "$OUT.tar.gz" "$OUT"
+          sha256sum "$OUT.tar.gz" > "$OUT.tar.gz.sha256"
+          ls -la "$OUT" "$OUT.tar.gz"
+
+      - name: Publish to the "jarvis-models" release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: jarvis-models
+          name: Jarvis models
+          body: >-
+            Speech models converted for the Jarvis Pi service. apex-ct2-int8: Oriserve's
+            Whisper-Hindi2Hinglish-Apex (Apache-2.0) in CTranslate2 int8, for Hindi and Hinglish speech.
+            Revision ${{ env.REVISION }}; see NOTICE.md inside.
+          files: |
+            ${{ env.OUT }}.tar.gz
+            ${{ env.OUT }}.tar.gz.sha256
+          make_latest: false
