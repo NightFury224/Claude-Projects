@@ -84,7 +84,7 @@ class MainActivity : Activity() {
 
         column.addView(heading("Your voice"))
         column.addView(label(14f).apply {
-            text = "Jarvis keeps only conversations you take part in, so the Pi needs to know your voice. " +
+            text = "The Pi uses your voice to mark which lines in a conversation are yours. " +
                 "Tap below and talk for 30 seconds, as you normally would, in English and Hindi. " +
                 "If you're stuck, read this aloud:\n\n“Hi Jarvis, this is my voice. I'm recording this so you " +
                 "can tell when I'm the one speaking. Today I have classes in the morning and work in the " +
@@ -300,8 +300,8 @@ class MainActivity : Activity() {
                 val j = PiApi.get(appSettings, "/enrol/status").json ?: continue
                 if (j.optString("file") == stored) {
                     message = if (j.optBoolean("ok")) {
-                        "Learned your voice from ${j.optInt("seconds")} s of speech. From now on Jarvis keeps " +
-                            "only conversations you're part of."
+                        "Learned your voice from ${j.optInt("seconds")} s of speech. From now on your own " +
+                            "lines are marked as yours."
                     } else {
                         "That didn't work: ${j.optString("error")} Try again, talking the whole 30 seconds."
                     }

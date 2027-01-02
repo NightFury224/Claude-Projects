@@ -25,10 +25,9 @@ def cut(src, start_s, length_s, dest):
 
 @unittest.skipUnless((AUDIO / "lecture_en.wav").exists() and MODEL.exists(), "needs test audio and model")
 class TranscriberTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.dir = tempfile.TemporaryDirectory()
-        home = Path(cls.dir.name)
+    def make(self, **settings):
+        self.dir = tempfile.TemporaryDirectory()
+        home = Path(self.dir.name)
         (home / "models").mkdir()
         shutil.copy(MODEL, home / "models" / MODEL.name)
         apex = Path(os.environ.get("JARVIS_APEX_MODEL", ""))
@@ -36,19 +35,44 @@ class TranscriberTest(unittest.TestCase):
             (home / "models" / "apex-ct2-int8").symlink_to(apex)
         import common
         cfg = common.config()
-        cfg["speaker_model"] = f"models/{MODEL.name}"
-        cfg["threads"] = 4
+        cfg.update(speaker_model=f"models/{MODEL.name}", threads=4, **settings)
         from transcriber import Transcriber
-        cls.t = Transcriber(cfg, home=home)
-        cls.home = home
+        self.t = Transcriber(cfg, home=home)
+        return self.t, home
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.t.mem.close()
-        cls.dir.cleanup()
+    def tearDown(self):
+        self.t.mem.close()
+        self.dir.cleanup()
 
-    def test_full_flow(self):
-        t, home = self.t, self.home
+    def test_keeps_everything_by_default(self):
+        """The default since Jan 2027: everything heard is kept, even talk you only listen to."""
+        t, home = self.make()
+        lecture, hindi = AUDIO / "lecture_en.wav", AUDIO / "hindi.wav"
+        # Transcribed straight away, before any voice print: lines are unlabelled ("?").
+        cut(hindi, 0, 30, home / "inbox" / f"{T0}_30000.aac")
+        self.assertTrue(t.step())
+        # Enrol: "you" are the lecturer. Then a briefing by someone else, with you barely speaking,
+        # and 20 minutes later a talk by you alone.
+        cut(lecture, 60, 45, home / "enrol" / "me.aac")
+        cut(hindi, 40, 30, home / "inbox" / f"{T0 + 20 * MIN}_30000.aac")
+        cut(lecture, 0, 30, home / "inbox" / f"{T0 + 40 * MIN}_30000.aac")
+        while t.step():
+            pass
+        t.mem.finalize(T0 + 90 * MIN)
+        stats = t.mem.stats()
+        self.assertEqual(stats["conversations"], 3, stats)          # nothing deleted
+        self.assertEqual(stats["chunks_dropped"], 0, stats)
+        self.assertEqual(list((home / "pending").iterdir()), [])     # nothing parked
+        convs = sorted(t.mem.conversations(), key=lambda c: c["start_ms"])
+        speakers = [{l["speaker"] for l in t.mem.conversation(c["id"])["lines"]} for c in convs]
+        self.assertEqual(speakers[0], {"?"})                          # before enrolment
+        self.assertNotIn("me", speakers[1])                           # someone else talking
+        self.assertIn("me", speakers[2])                              # you
+        self.assertEqual(len(list((home / "audio").rglob("*.aac"))), 3)
+
+    def test_keep_only_my_conversations_option(self):
+        """keep_all_speech off: the earlier rule, kept as an option."""
+        t, home = self.make(keep_all_speech=False, require_voiceprint=True)
         lecture, hindi = AUDIO / "lecture_en.wav", AUDIO / "hindi.wav"
         # Nothing happens before the voice print exists: audio waits.
         cut(lecture, 0, 40, home / "inbox" / f"{T0}_40000.aac")

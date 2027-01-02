@@ -97,7 +97,7 @@ object Uploader {
             connection.disconnect()
             val freeMb = Regex("\"free_mb\"\\s*:\\s*(\\d+)").find(body)?.groupValues?.get(1)?.toLongOrNull()
             val voice = when {
-                body.contains("\"voice_enrolled\": false") -> " Your voice isn't enrolled yet: tap Teach it my voice."
+                body.contains("\"voice_enrolled\": false") -> " Your voice isn't enrolled yet: tap Teach it my voice so your lines are marked."
                 body.contains("\"voice_enrolled\": true") -> " Your voice is enrolled."
                 else -> ""
             }

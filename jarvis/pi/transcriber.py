@@ -3,13 +3,13 @@
 
 For each chunk in ~/jarvis/inbox, oldest first:
   1. Silence check (Silero VAD). A chunk with under a second of speech is deleted at once.
-  2. Voice print: each 2-second window of speech is "me" or someone else.
+  2. Voice print: each 2-second window of speech is "me" or someone else (once your voice is enrolled).
   3. Language: English goes to the English engine; Hindi and mixed speech to the Hinglish engine.
   4. Transcript lines are stored with their speaker, and grouped into conversations.
-  5. Speech with none of your voice waits untranscribed in pending/. If you speak within the
-     conversation gap, the run is transcribed as part of your conversation; if not, it is deleted
-     unheard. A conversation that still ends with under me_min_seconds of you is deleted too, so only
-     conversations you take part in are kept. Inside class-mode hours only your own lines are kept.
+  5. Everything is kept (keep_all_speech, the default). With keep_all_speech off, speech with none of
+     your voice waits untranscribed in pending/: if you speak within the conversation gap it joins
+     your conversation, otherwise it is deleted unheard, and a conversation with under me_min_seconds
+     of you is deleted too. Inside class-mode hours (only_me_windows) only your own lines are kept.
   6. Raw audio of kept conversations is deleted after keep_audio_days; transcripts stay.
 
 Also handled: ~/jarvis/enrol/ (a recording of you -> voiceprint.npy) and ~/jarvis/memos/ (voice notes
@@ -210,8 +210,9 @@ class Transcriber:
         self.home = Path(home)
         for d in ("inbox", "pending", "memos", "enrol", "audio", "failed", "models"):
             (self.home / d).mkdir(parents=True, exist_ok=True)
+        self.keep_all = bool(self.cfg.get("keep_all_speech", True))
         self.mem = Memory(self.home / "memory.db", gap_ms=self.cfg["conversation_gap_min"] * 60_000,
-                          me_min_ms=int(self.cfg["me_min_seconds"] * 1000))
+                          me_min_ms=0 if self.keep_all else int(self.cfg["me_min_seconds"] * 1000))
         self.engines = Engines(self.cfg, self.home)
         model = self.home / self.cfg["speaker_model"]
         self.voice = VoicePrint(model, threads=self.cfg["threads"]) if model.exists() else None
@@ -311,7 +312,7 @@ class Transcriber:
             self._drop_pending(waiting)
             waiting = []
 
-        joins_you = (not have_print) or me_s >= 1.0 or self.mem.open_with_me(first - gap)
+        joins_you = self.keep_all or (not have_print) or me_s >= 1.0 or self.mem.open_with_me(first - gap)
         if not joins_you:
             # Nobody you know of is talking to you (yet). Park it: if you speak within the gap, the
             # whole run is transcribed then; if not, it is deleted unheard.
@@ -344,8 +345,8 @@ class Transcriber:
         have_print = self.voice is not None and self.voice.me is not None
         if scored is None:
             scored = self.voice.label_windows(audio, regions) if have_print else []
-        # Without a voice print (only if require_voiceprint is off) nobody can be told apart: keep all.
-        self.mem.me_min_ms = int(self.cfg["me_min_seconds"] * 1000) if have_print else 0
+        # Keep-all mode, or no voice print yet (nobody can be told apart): every conversation is kept.
+        self.mem.me_min_ms = int(self.cfg["me_min_seconds"] * 1000) if have_print and not self.keep_all else 0
         threshold = self.cfg["me_threshold"]
         speech_s = sum(e - s for s, e in regions)
         me_s = sum(e - s for s, e, sc in scored if sc >= threshold)

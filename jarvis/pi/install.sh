@@ -100,7 +100,7 @@ cat <<EOF
 Done. Next steps:
   • Phone app → Pi address:  http://$HOST:8770
                token:        cat ~/.config/jarvis/token
-  • Phone app → "Teach it my voice". Nothing is transcribed until your voice is enrolled.
+  • Phone app → "Teach it my voice", so your own lines are marked as yours.
   • Telegram: make a bot with @BotFather, then
         printf '%s\n' 'BOT_TOKEN' > ~/.config/jarvis/telegram_token && chmod 600 ~/.config/jarvis/telegram_token
         ./install.sh            # starts the bot

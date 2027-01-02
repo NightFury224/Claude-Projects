@@ -84,8 +84,10 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
 - Pi user is `voldemort`. Services are systemd **user** units installed by `jarvis/pi/install.sh` (no sudo),
   which follows the Pi's house rules (`.bak` copies, `~/pi-setup-log.md` line). `HANDOFF.md` holds
   paste-in instructions for the Pi chat, one approval per section; this session cannot message Pi chats.
-- Privacy gate: nothing transcribed before voice enrolment; speech without the owner's voice waits in
-  `pending/` untranscribed and is deleted unless the owner speaks within the 3-minute gap. Keep this.
+- Keep everything (`keep_all_speech: true`, the default): the user decided on 2 Jan 2027 to keep all speech
+  the phone records, because being briefed by someone (saying only "okay") is worth remembering. Don't
+  reintroduce a gate. The old rule (drop conversations without the owner's voice, via `pending/`) stays as
+  the `keep_all_speech: false` option. Quiet hours (school, minors) and Forget are what keep things out.
 - Voice print: sherpa-onnx CAM++ (`3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx`), threshold 0.4
   (other speakers scored <0.25, same speaker ~0.74 on test audio; only 2 test speakers, so recalibrate
   with `transcriber.py calibrate` on real audio).

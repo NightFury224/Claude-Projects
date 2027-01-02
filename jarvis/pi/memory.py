@@ -8,9 +8,9 @@ Tables
   facts          things learned, each with when it became true and when it stopped being true,
                  typed as fact, assumption, conclusion or promise
 
-The privacy rule lives here: a conversation is kept only if your own voice is in it (me_min_seconds).
-Until a conversation is final it is invisible to search; when it closes without you in it, its
-transcript is deleted and its audio files are returned to the caller for deletion.
+Until a conversation is final (no speech for a gap) it is invisible to search. With me_min_ms above 0
+(keep_all_speech off) a conversation that closes without enough of your voice is deleted, and its audio
+files are returned to the caller for deletion; with me_min_ms 0 every conversation is kept.
 """
 import json
 import re

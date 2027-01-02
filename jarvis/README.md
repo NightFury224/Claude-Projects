@@ -8,7 +8,7 @@ Code; **not yet run on the Pi or your phone**.
 
 1. **Capture**: the phone app records in 5-minute chunks and uploads them to the Pi over Tailscale.
 2. **Transcripts**: the Pi skips silence, tells your voice from others, transcribes English and Hindi,
-   and groups lines into conversations. Only conversations you take part in are kept.
+   and groups lines into conversations. Everything the phone hears while recording is kept.
 3. **Memory**: full-text search, conversation notes and dated facts, promises.
 4. **Ask**: from the app, Telegram, or any Claude chat on the Pi (MCP). Answers cite the moments they
    use, and you can replay them.
@@ -37,10 +37,11 @@ These are on from day one, not bolted on later:
 
 On the Pi:
 
-- **Nothing is transcribed until your voice is enrolled** ("Teach it my voice" in the app).
-- **Only conversations you take part in are kept.** Speech with none of your voice waits untranscribed;
-  if you join within 3 minutes it becomes part of your conversation, otherwise it is deleted unheard.
-  A conversation that still has under 2 seconds of you is deleted, transcript and audio.
+- **Everything the phone hears while recording is kept**, including talk you only listen to (someone
+  briefing you). Your choice, Jan 2027. What keeps things out is not recording: quiet hours (set them to
+  cover school hours, since you teach minors), Pause, and Forget. The earlier rule, keeping only
+  conversations you speak in, is still there: `"keep_all_speech": false` in `~/jarvis/config.json`.
+- **Your voice print** ("Teach it my voice" in the app) marks which lines are yours.
 - **Class mode** (`only_me_windows` in `~/jarvis/config.json`): inside those hours only your own lines
   are stored.
 - **Raw audio is deleted after 3 days**; transcripts stay. **Forget the last N minutes** from the app or
@@ -96,8 +97,8 @@ In the app:
 2. Set **Quiet hours** if you want them, then **Save settings**.
 3. Tap **Let Jarvis run in the background**, and also allow background activity in Realme's battery
    settings for Jarvis. Realme closes background apps aggressively otherwise.
-4. Tap **Teach it my voice** and talk for 30 seconds (English and Hindi, as you normally speak). Until
-   this is done the Pi transcribes nothing.
+4. Tap **Teach it my voice** and talk for 30 seconds (English and Hindi, as you normally speak), so
+   your own lines are marked as yours.
 5. Tap **Start listening**. Allow the microphone and notifications.
 6. Add the **Jarvis** tile: pull down Quick Settings → edit (pencil) → drag *Jarvis* in.
 

@@ -9,7 +9,7 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 ## A. Install Jarvis (recommended first)
 
 > Please install Jarvis on this Pi. It's a personal memory assistant: my phone uploads audio over
-> Tailscale, the Pi transcribes only conversations I take part in, and I can ask questions about them.
+> Tailscale, the Pi transcribes what it hears, and I can ask questions about it.
 >
 > 1. Clone or update the branch: `git clone -b claude/funny-newton-ouudph
 >    https://github.com/NightFury224/Claude-Projects.git ~/src/Claude-Projects` (or `git pull` there).

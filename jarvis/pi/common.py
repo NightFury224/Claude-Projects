@@ -24,9 +24,12 @@ DEFAULTS = {
     "timezone": "Asia/Kolkata",
     "keep_audio_days": 3,            # raw audio of kept conversations; transcripts are kept
     "conversation_gap_min": 3,       # silence longer than this starts a new conversation
-    "require_voiceprint": True,      # transcribe nothing until your voice is enrolled
+    "keep_all_speech": True,         # keep everything the phone hears while it records (your choice, Jan
+                                     # 2027: a senior briefing you is worth keeping even if you only say
+                                     # "okay"). False: keep only conversations you speak in.
+    "require_voiceprint": False,     # True: transcribe nothing until your voice is enrolled
     "me_threshold": 0.4,             # voice-print similarity that counts as you (CAM++: others <0.25, you ~0.74)
-    "me_min_seconds": 2.0,           # a conversation is kept only if you speak at least this long
+    "me_min_seconds": 2.0,           # with keep_all_speech off: how long you must speak for a conversation to stay
     "only_me_windows": [],           # e.g. [{"days": "Mon-Sat", "from": "09:00", "to": "15:00"}]:
                                      # inside these, only your own lines are stored (class mode)
     "threads": 3,                    # leave one core for everything else on the Pi
