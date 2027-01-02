@@ -283,6 +283,19 @@ class LabelsAndLinesTest(EnginesTest):
         self.assertEqual([m[2] for m in marks([(0, 2, 0.6), (2, 4, 0.30)], 0.4)], ["me", "other"])     # too far under
         self.assertEqual([m[2] for m in marks([(0, 2, 0.6), (5, 7, 0.38)], 0.4)], ["me", "other"])     # not touching
 
+    def test_one_low_window_inside_your_sentence_is_you(self):
+        from voice import marks, speaker_for, split_by_speaker
+        scored = [(252.4, 254.4, 0.42), (254.4, 256.4, 0.08), (256.4, 258.4, 0.49), (258.4, 260.0, 0.02)]  # the Pi's
+        self.assertEqual([m[2] for m in marks(scored, 0.4)], ["me", "me", "me", "other"])
+        self.assertEqual(split_by_speaker([(252.4, 260.0)], scored, 0.4), [(252.4, 258.4, "me"), (258.4, 260.0, "other")])
+        # a reply of yours inside someone else's talk stays yours; a long stretch of someone else stays theirs
+        self.assertEqual([m[2] for m in marks([(0, 2, 0.1), (2, 4, 0.6), (4, 6, 0.1)], 0.4)], ["other", "me", "other"])
+        long_other = [(0, 2, 0.7), (2, 4, 0.1), (4, 6, 0.1), (6, 8, 0.7)]
+        self.assertEqual([m[2] for m in marks(long_other, 0.4)], ["me", "other", "other", "me"])
+        # a short word between windows takes the nearest window's label; far from any, "?"
+        self.assertEqual(speaker_for(258.5, 258.8, [(252.4, 254.4, 0.6), (255.0, 258.0, 0.6)], 0.4), "me")
+        self.assertEqual(speaker_for(300.0, 300.5, scored, 0.4), "?")
+
     def test_english_lines_cut_at_long_gaps_and_speaker_changes(self):
         W = lambda s, e, w: type("W", (), {"start": s, "end": e, "word": w})
         seg = type("S", (), {"start": 0.0, "end": 20.0, "text": " a b c d", "words": [

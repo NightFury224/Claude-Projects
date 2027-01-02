@@ -255,6 +255,15 @@ class Memory:
                 (subject.strip(), statement.strip(), kind, valid_from_ms, conversation_id,
                  json.dumps(list(segment_ids)), int(time.time() * 1000), due_ms)).lastrowid
 
+    def delete_fact(self, fact_id):
+        """A fact that was wrong (misheard): gone, with its vector and the links to it."""
+        with self.db:
+            self.db.execute("DELETE FROM facts WHERE id=?", (fact_id,))
+            for table, col in (("promise_by", "fact_id"), ("entity_links", "fact_id")):
+                if self.db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                    self.db.execute(f"DELETE FROM {table} WHERE {col}=?", (fact_id,))
+            self._stale_vectors("facts", [fact_id])
+
     def end_fact(self, fact_id, valid_to_ms):
         """A later conversation says this stopped being true; it stays, marked with when it ended."""
         with self.db:

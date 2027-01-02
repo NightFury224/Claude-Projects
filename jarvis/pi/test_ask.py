@@ -114,6 +114,31 @@ class AskTest(unittest.TestCase):
         self.assertEqual(len(self.mem.open_promises()), 1)
         self.assertEqual(self.mem.unsummarized(), [])
 
+    def test_rewritten_notes_dont_repeat_facts_and_drop_misheard_ones(self):
+        conv = self.mem.unsummarized()[0]
+        kept = self.mem.add_fact("Ravi", "The lab meeting is on Thursday at 4", conversation_id=conv["id"])
+        misheard = self.mem.add_fact("Ravi", "Ravi sold the trawler", conversation_id=conv["id"])
+        prompts = []
+        saved = notes.complete
+        notes.complete = FakeModel(lambda p: prompts.append(p) or json.dumps({
+            "title": "Lab", "summary": "You talked about the lab.", "wrong": [f"F{misheard}"],
+            "facts": [{"subject": "Ravi", "statement": "The lab meeting is on Thursday at 4.", "kind": "fact"},
+                      {"subject": "Ravi", "statement": "the lab meeting is on thursday at 4", "kind": "fact"},
+                      {"subject": "Ravi", "statement": "Ravi will bring the calibration sheet", "kind": "promise"}]}))
+        try:
+            self.assertEqual(notes.summarise(self.mem, conv, common.config()), 1)   # only the new promise
+        finally:
+            notes.complete = saved
+        self.assertIn(f"[F{kept}] Ravi: The lab meeting is on Thursday at 4 (this conversation)", prompts[0])
+        rows = self.mem.db.execute("SELECT id, statement FROM facts WHERE conversation_id=? ORDER BY id", (conv["id"],)).fetchall()
+        self.assertEqual([r[1] for r in rows], ["The lab meeting is on Thursday at 4", "Ravi will bring the calibration sheet"])
+        self.assertEqual(rows[0][0], kept)
+        self.assertTrue(notes.similar("Ravi: The lab is on Thursday.", "ravi the lab is on thursday"))
+        self.mem.add_fact("Ravi", "Ravi will bring the calibration sheet!", conversation_id=conv["id"])   # a repeat
+        self.assertEqual(notes.dedupe_facts(self.mem), 1)
+        self.assertEqual(self.mem.db.execute("SELECT COUNT(*) FROM facts WHERE conversation_id=?", (conv["id"],)).fetchone()[0], 2)
+        self.assertFalse(notes.similar("Ravi: The lab is on Thursday", "Ravi: The lab is on Tuesday at 9 in room 4"))
+
     def test_parse_json_tolerates_fences(self):
         self.assertEqual(parse_json('```json\n{"a": 1}\n```'), {"a": 1})
 

@@ -7,7 +7,9 @@ deleting it, so "what did I think about X in October" still works.
 Run by a systemd timer (hourly); each run handles up to 20 conversations.
   notes.py          summarise what is waiting
   notes.py show     print the latest notes
+  notes.py redo YYYY-MM-DD   write that day's notes again (after transcriber.py retranscribe)
 """
+import re
 import sys
 from datetime import datetime
 
@@ -31,6 +33,8 @@ Reply with JSON only:
              "due": "YYYY-MM-DD HH:MM or null (promises only)",
              "by": "promises only: you, or the name of whoever committed", "lines": [line ids]}}],
   "ended": [ids of the existing facts above that this conversation shows are no longer true],
+  "wrong": [ids of existing facts marked "this conversation" that its lines don't support (an earlier,
+            worse transcript of it was misheard)],
   "importance": 1 to 10 (10 = a decision or commitment that matters for weeks; 1 = small talk),
   "entities": [{{"name": "as said", "kind": "person | place | project | org",
                 "role": "how they relate to the owner, e.g. guide, labmate, mentor, investor, customer, or null",
@@ -58,19 +62,34 @@ def summarise(mem, conv, cfg):
     lines = "\n".join(f"[{l['id']}] {'you' if l['speaker'] == 'me' else 'someone else'}: {l['text']}"
                       for l in full["lines"])[:20000]
     words = " ".join(l["text"] for l in full["lines"])
-    related = mem.facts(words[:400], current_only=True, limit=10)
+    # Its own facts from an earlier pass (the conversation grew, or was transcribed again), then related ones.
+    own = [dict(r) for r in mem.db.execute("SELECT * FROM facts WHERE conversation_id=? AND valid_to_ms IS NULL "
+                                           "ORDER BY id LIMIT 40", (conv["id"],))]
+    related = [f for f in mem.facts(words[:400], current_only=True, limit=10) if f.get("conversation_id") != conv["id"]]
     existing = ""
-    if related:
-        existing = "EXISTING FACTS:\n" + "\n".join(
-            f"[F{f['id']}] {f['subject']}: {f['statement']}" for f in related) + "\n\n"
+    if own or related:
+        existing = "EXISTING FACTS (already saved: don't repeat them):\n" + "\n".join(
+            f"[F{f['id']}] {f['subject']}: {f['statement']}" + (" (this conversation)" if f in own else "")
+            for f in own + related) + "\n\n"
     reply = parse_json(complete(PROMPT.format(existing=existing, when=stamp(conv["start_ms"], cfg),
                                               lines=lines), cfg))
     mem.set_summary(conv["id"], str(reply.get("title", ""))[:80], str(reply.get("summary", ""))[:1200])
     valid_ids = {l["id"] for l in full["lines"]}
+    own_ids = {f["id"] for f in own}
+    for fid in reply.get("wrong") or []:   # misheard before; only this conversation's own facts can go
+        fid = int(str(fid).lstrip("F")) if str(fid).lstrip("F").isdigit() else None
+        if fid in own_ids:
+            mem.delete_fact(fid)
+            own_ids.discard(fid)
+    seen = [f"{f['subject']}: {f['statement']}" for f in own + related if f["id"] in own_ids or f in related]
     added = 0
     for f in reply.get("facts") or []:
         if not isinstance(f, dict) or not f.get("statement"):
             continue
+        text = f"{f.get('subject', '')}: {f['statement']}"
+        if any(similar(text, s) for s in seen):   # already saved (a rewrite repeats what it knew)
+            continue
+        seen.append(text)
         kind = f.get("kind") if f.get("kind") in FACT_KINDS else "fact"
         line_ids = [i for i in f.get("lines") or [] if i in valid_ids]
         first = min((l["start_ms"] for l in full["lines"] if l["id"] in line_ids), default=conv["start_ms"])
@@ -90,6 +109,13 @@ def summarise(mem, conv, cfg):
             mem.end_fact(fid, conv["start_ms"])
     keep_extras(mem, conv, reply, cfg)
     return added
+
+
+def similar(a, b, at_least=0.85):
+    """Two facts saying the same thing in nearly the same words."""
+    import difflib
+    norm = lambda t: " ".join(re.findall(r"\w+", t.lower()))   # noqa: E731
+    return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio() >= at_least
 
 
 def keep_extras(mem, conv, reply, cfg):
@@ -184,9 +210,41 @@ def career_and_lab(mem, cfg):
         print(f"lab/joining: {e}", file=sys.stderr)
 
 
+def dedupe_facts(mem):
+    """Near-copies of a fact within one conversation (left by earlier rewrites of its notes): the oldest stays."""
+    gone = 0
+    for (cid,) in mem.db.execute("SELECT DISTINCT conversation_id FROM facts WHERE conversation_id IS NOT NULL").fetchall():
+        kept = []
+        for fid, subject, statement in mem.db.execute(
+                "SELECT id, subject, statement FROM facts WHERE conversation_id=? ORDER BY id", (cid,)).fetchall():
+            text = f"{subject}: {statement}"
+            if any(similar(text, k) for k in kept):
+                mem.delete_fact(fid)
+                gone += 1
+            else:
+                kept.append(text)
+    return gone
+
+
+def redo(day, cfg=None):
+    """That local day's conversations get their notes written again (their own facts shown to the model, which
+    drops any the lines don't support). Returns how many conversations."""
+    cfg = cfg or config()
+    mem = Memory(HOME / "memory.db")
+    ids = [r[0] for r in mem.db.execute("SELECT id, start_ms FROM conversations").fetchall()
+           if local(r[1], cfg).strftime("%Y-%m-%d") == day]
+    with mem.db:
+        mem.db.executemany("UPDATE conversations SET summarized_ms=NULL WHERE id=?", [(i,) for i in ids])
+    mem.close()
+    return len(ids)
+
+
 def run(limit=20):
     cfg = config()
     mem = Memory(HOME / "memory.db")
+    gone = dedupe_facts(mem)
+    if gone:
+        print(f"removed {gone} repeated facts", file=sys.stderr)
     analyse_interviews(mem, cfg)
     career_and_lab(mem, cfg)
     done = 0
@@ -213,4 +271,9 @@ def show(n=10):
 
 
 if __name__ == "__main__":
-    show() if sys.argv[1:] == ["show"] else run()
+    if sys.argv[1:] == ["show"]:
+        show()
+    elif sys.argv[1:2] == ["redo"] and len(sys.argv) == 3:
+        print(f"{redo(sys.argv[2])} conversations will get new notes on the next run (or run notes.py now)")
+    else:
+        run()

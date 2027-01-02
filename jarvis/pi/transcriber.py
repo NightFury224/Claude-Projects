@@ -433,6 +433,15 @@ class Transcriber:
             self.voice.load(self.voiceprint_path)
         self._warned = False
 
+    def lines(self, audio, regions, scored):
+        """[(start, end, text, language, speaker)]: how a chunk becomes lines, the same for storing and `try`.
+        With your voice print, turns are cut where the voice changes, so your words get lines of their own; the
+        engines hear levelled audio (a quiet stretch next to a loud one is lifted half a second at a time)."""
+        threshold = self.cfg["me_threshold"]
+        parts = split_by_speaker(regions, scored, threshold) if scored else regions
+        return [(s, e, t, lang, speaker_for(s, e, scored, threshold) if scored else "?")
+                for s, e, t, lang in self.engines.transcribe_lines(agc(audio), parts)]
+
     def _regions(self, audio):
         """Where speech is, as configured (voice.speech_regions explains the two passes)."""
         lt = self.cfg.get("vad_level_threshold", 0.5)
@@ -647,18 +656,15 @@ class Transcriber:
         threshold = self.cfg["me_threshold"]
         speech_s = sum(e - s for s, e in regions)
         me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
-        # With your voice print, turns are cut where the voice changes, so your words get lines of their own.
-        # Transcribed from levelled audio: a quiet stretch next to a loud one is lifted half a second at a time.
-        detailed = self.engines.transcribe_lines(agc(audio), split_by_speaker(regions, scored, threshold) if scored else regions)
+        detailed = self.lines(audio, regions, scored)
         share = {}
-        for s, e, _, line_lang in detailed:
+        for s, e, _, line_lang, _ in detailed:
             share[line_lang] = share.get(line_lang, 0) + e - s
         lang = "+".join(sorted(share, key=share.get, reverse=True)) or "-"
         windows_cfg = self.cfg["only_me_windows"]
         segments = []
-        for s, e, text, line_lang in detailed:
+        for s, e, text, line_lang, speaker in detailed:
             abs_start = start_ms + int(s * 1000)
-            speaker = speaker_for(s, e, scored, threshold) if have_print else "?"
             if speaker != "me" and in_windows(abs_start, windows_cfg, self.cfg):
                 continue  # class mode: only your own words are stored
             segments.append({"start_ms": abs_start, "end_ms": start_ms + int(e * 1000),
@@ -790,12 +796,12 @@ def main(argv):
         audio = decode(argv[1])
         regions = t._regions(audio)
         scored = t.voice.label_windows(audio, regions) if t.voice and t.voice.me is not None else []
-        lang, lines = t.engines.transcribe(agc(audio), regions) if regions else ("-", [])
-        print(f"{sum(e - s for s, e in regions):.0f} s of speech, language {lang}; pieces: "
+        lines = t.lines(audio, regions, scored) if regions else []     # exactly what would be stored
+        langs = sorted({l for _, _, _, l, _ in lines})
+        print(f"{sum(e - s for s, e in regions):.0f} s of speech, languages {'+'.join(langs) or '-'}; pieces: "
               f"{', '.join(getattr(t.engines, 'routes', []))}; {getattr(t.engines, 'dropped', 0)} unclear lines dropped")
-        for s, e, text in lines:
-            who = speaker_for(s, e, scored, t.cfg["me_threshold"]) if scored else "?"
-            print(f"[{s:6.1f}-{e:6.1f}] {who:5} {text}")
+        for s, e, text, lang, who in lines:
+            print(f"[{s:6.1f}-{e:6.1f}] {who:5} {lang:2} {text}")
     elif argv and argv[0] == "calibrate":
         t = Transcriber()
         mine = argv[argv.index("--me") + 1:] if "--me" in argv else []

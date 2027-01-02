@@ -177,7 +177,10 @@ class VoicePrint:
 MARGIN = 0.08   # a window this close under the threshold, next to one clearly you, is you too
 
 
-def marks(scored, threshold, margin=MARGIN):
+FILL_S = 2.5    # an "other" stretch this short with you on both sides is you (one low window mid-sentence)
+
+
+def marks(scored, threshold, margin=MARGIN, fill_s=FILL_S):
     """[(start, end, "me"|"other")] for scored windows, with hysteresis: a near miss (within `margin` under the
     threshold) touching a window that is clearly you counts as you. On the Pi one window at 0.38 next to 0.52
     turned the owner's own quiet sentence into "other"; others' windows there scored below 0.34."""
@@ -190,6 +193,23 @@ def marks(scored, threshold, margin=MARGIN):
                 near = [out[j] for j in (i - 1, i + 1) if 0 <= j < len(out)]
                 if any(n[2] == "me" and (abs(n[0] - w[1]) <= 0.3 or abs(w[0] - n[1]) <= 0.3) for n in near):
                     w[2], changed = "me", True
+    # A short "other" stretch inside your own speech (both sides you, touching) is you: muffled speech makes
+    # single windows of yours score low (0.08 mid-sentence on the Pi, which cut a sentence in three). Only
+    # this way round: a short reply of yours inside someone else's talk stays yours.
+    i = 0
+    while i < len(out):
+        if out[i][2] != "other":
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(out) and out[j + 1][2] == "other" and out[j + 1][0] - out[j][1] <= 0.3:
+            j += 1
+        before, after = (out[i - 1] if i > 0 else None), (out[j + 1] if j + 1 < len(out) else None)
+        if (before and after and before[2] == after[2] == "me" and out[j][1] - out[i][0] <= fill_s
+                and out[i][0] - before[1] <= 0.3 and after[0] - out[j][1] <= 0.3):
+            for k in range(i, j + 1):
+                out[k][2] = "me"
+        i = j + 1
     return [(s, e, label) for s, e, label, _ in out]
 
 
@@ -212,10 +232,15 @@ def split_by_speaker(regions, scored, threshold):
     return out
 
 
-def speaker_for(seg_start, seg_end, scored, threshold):
-    """'me' if most of a transcript line's speech is in windows that match you, else 'other'."""
+def speaker_for(seg_start, seg_end, scored, threshold, reach=1.5):
+    """'me' if most of a transcript line's speech is in windows that match you, else 'other'. A line touching no
+    window (a short word between windows) takes the nearest window's label within `reach` seconds."""
     me = other = 0.0
-    for s, e, label in marks(scored, threshold):
+    marked = marks(scored, threshold)
+    if marked and not any(min(seg_end, e) > max(seg_start, s) for s, e, _ in marked):
+        gap, label = min((max(s - seg_end, seg_start - e), label) for s, e, label in marked)
+        return label if gap <= reach else "?"
+    for s, e, label in marked:
         overlap = min(seg_end, e) - max(seg_start, s)
         if overlap > 0:
             if label == "me":
