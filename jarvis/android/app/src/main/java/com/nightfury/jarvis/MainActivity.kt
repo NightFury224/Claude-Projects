@@ -128,6 +128,16 @@ class MainActivity : Activity() {
                 "to Jarvis from any app's Share button."
         })
 
+        column.addView(heading("Hands"))
+        column.addView(label(14f).apply {
+            text = "Alarms, timers and directions you ask Jarvis for (Telegram /alarm, /timer, /navigate) arrive as a " +
+                "notification: tap it to run. Do Not Disturb can switch by itself (/dnd on, or a rule like \"during " +
+                "meetings\") once you allow it here."
+        })
+        column.addView(button("Allow Do Not Disturb control") {
+            startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        })
+
         column.addView(heading("Pi"))
         serverField = field("http://pi5.….ts.net:8770", settings.serverUrl, password = false)
         tokenField = field("Token from the Pi", settings.token, password = true)

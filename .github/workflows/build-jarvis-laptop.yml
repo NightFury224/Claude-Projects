@@ -1,0 +1,49 @@
+name: Build Jarvis laptop companion (Windows)
+
+on:
+  push:
+    paths:
+      - "jarvis/laptop/**"
+      - ".github/workflows/build-jarvis-laptop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: jarvis/laptop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check the companion's logic and imports
+        run: |
+          python test_laptop.py
+          python -c "import mss, pystray, winrt.windows.media.ocr, winrt.windows.graphics.imaging, winrt.windows.storage.streams; print('imports ok')"
+
+      - name: Build JarvisLaptop.exe
+        run: pyinstaller --onefile --noconsole --name JarvisLaptop --collect-all winrt.runtime --collect-all winrt.system --collect-all winrt.windows.media.ocr --collect-all winrt.windows.graphics.imaging --collect-all winrt.windows.storage.streams --collect-all winrt.windows.foundation --collect-all winrt.windows.foundation.collections jarvis_laptop.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JarvisLaptop-exe
+          path: jarvis/laptop/dist/JarvisLaptop.exe
+
+      - name: Publish to the "jarvis-latest" release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: jarvis-latest
+          name: Jarvis (latest build)
+          target_commitish: ${{ github.sha }}
+          files: jarvis/laptop/dist/JarvisLaptop.exe
+          make_latest: false

@@ -79,6 +79,8 @@ class RecorderService : Service() {
         foreground = true
         main.removeCallbacks(tick)
         main.post(tick)
+        uploads.removeCallbacks(phoneTask)
+        uploads.postDelayed(phoneTask, 20_000L)
         scheduleUpload(0)
         true
     } catch (e: Exception) {
@@ -233,6 +235,18 @@ class RecorderService : Service() {
         if (foreground) scheduleUpload(if (result.pending == 0) IDLE_UPLOAD_MS else uploadDelay)
     }
 
+    /** About once a minute while Jarvis is on: tasks you approved for the phone (PhoneHands). */
+    private val phoneTask: Runnable = object : Runnable {
+        override fun run() {
+            try {
+                PhoneHands.poll(this@RecorderService)
+            } catch (e: Exception) {
+                // the next round tries again; recording is never held up by it
+            }
+            if (foreground) uploads.postDelayed(this, PHONE_POLL_MS)
+        }
+    }
+
     private fun scheduleUpload(delayMs: Long) {
         uploads.removeCallbacks(uploadTask)
         uploads.postDelayed(uploadTask, delayMs)
@@ -272,6 +286,7 @@ class RecorderService : Service() {
         private const val RETRY_MIN_MS = 60_000L
         private const val RETRY_MAX_MS = 30 * 60_000L
         private const val IDLE_UPLOAD_MS = 5 * 60_000L
+        private const val PHONE_POLL_MS = 60_000L
 
         /** The running service, if any. The activity and the tile talk to it directly. */
         @Volatile
