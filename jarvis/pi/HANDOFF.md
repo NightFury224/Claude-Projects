@@ -1,4 +1,4 @@
-# Hand-off to the Pi chat (M0)
+# Hand-off to the Pi chat
 
 Paste one section at a time into the Time table chat on the Pi. **Each section is its own approval:**
 paste only the ones you want done. Every section follows the Pi's house rules (`.bak` copies, a line
@@ -6,21 +6,36 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 
 ---
 
-## A. Install Jarvis (recommended first)
+## A. Install or update Jarvis (recommended first)
 
-> Please install Jarvis on this Pi. It's a personal memory assistant: my phone uploads audio over
-> Tailscale, the Pi transcribes what it hears, and I can ask questions about it.
+> Please install (or update) Jarvis on this Pi. It's my personal memory assistant: my phone sends audio,
+> health, bank SMS and shared files over Tailscale, and the Pi transcribes and stores them and answers my
+> questions about them. One approval covers steps 1 to 5; stop and ask me if anything below fails.
 >
-> 1. Clone or update the branch: `git clone -b claude/funny-newton-ouudph
->    https://github.com/NightFury224/Claude-Projects.git ~/src/Claude-Projects` (or `git pull` there).
-> 2. Read `~/src/Claude-Projects/jarvis/pi/install.sh` first, then run it as voldemort (no sudo).
->    It copies files to `~/jarvis`, makes a venv, downloads two models (~510 MB), installs systemd
->    **user** units (`jarvis-server`, `jarvis-transcriber`, `jarvis-notes.timer`, `jarvis-telegram`),
->    backs up anything it replaces, and adds a line to `~/pi-setup-log.md`.
-> 3. Post on TALK that Jarvis is installed, then tell me: the server status
->    (`systemctl --user status jarvis-server jarvis-transcriber`), free disk space, and the Pi
->    address the app should use. Don't print the token; I'll read it with `cat ~/.config/jarvis/token`.
-> 4. The server must listen only on the Tailscale IP, port 8770. Never put it on the Funnel.
+> 1. Check first and tell me: free space (`df -h ~`; it needs 3.5 GB free), that nothing else listens on
+>    port 8770 (`ss -ltnp | grep 8770`), `vcgencmd get_throttled`, and that Claude Code answers from an
+>    empty folder: `(cd "$(mktemp -d)" && claude -p "say hi" --setting-sources local --no-session-persistence)`.
+>    If port 8770 is taken or there's less than 3.5 GB free, stop and tell me.
+> 2. Get the code: `git clone -b claude/funny-newton-ouudph https://github.com/NightFury224/Claude-Projects.git
+>    ~/src/Claude-Projects`, or if it's already there: `git -C ~/src/Claude-Projects pull`.
+> 3. Read `~/src/Claude-Projects/jarvis/pi/install.sh` first, then run it as voldemort (no sudo). It copies
+>    files to `~/jarvis`, makes a venv, downloads four models once (~1.4 GB: speaker, Whisper small,
+>    Hinglish Apex, e5 search), and installs systemd **user** units: `jarvis-server`, `jarvis-transcriber`,
+>    and timers for notes, the nightly review (03:15), briefs (07:30, 21:30), a learning drill (08:30),
+>    startup radar (01:30), prototype builds (04:00), a weekly summary (Sunday) and the DDP draft (Friday).
+>    It backs up anything it replaces to `~/jarvis/.bak` and adds a line to `~/pi-setup-log.md`. The
+>    downloads take a while; let it finish.
+> 4. Check it works: `systemctl --user status jarvis-server jarvis-transcriber`,
+>    `systemctl --user list-timers 'jarvis-*'`, and
+>    `curl -s -H "Authorization: Bearer $(cat ~/.config/jarvis/token)" http://$(tailscale ip -4):8770/health`
+>    (tell me only `ok` and `free_mb` from the reply). Also `loginctl show-user voldemort -p Linger`: if it
+>    says no, tell me and I'll run the sudo command myself.
+> 5. Post on TALK that Jarvis is installed, then tell me the results, free space, and the address the app
+>    should use. Don't print the token; I'll read it with `cat ~/.config/jarvis/token`.
+>
+> Rules: the server listens only on the Tailscale IP, port 8770. Never put it, or its `/ui` dashboard, on
+> the Funnel. Don't change `~/.claude.json` or any Claude settings in this step; that's section B. Nothing in
+> `~/.config/jarvis/` is ever printed, committed, or backed up unencrypted.
 
 ## B. Let every Claude chat on the Pi read my memory (MCP)
 
