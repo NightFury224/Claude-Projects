@@ -39,6 +39,9 @@ class MainActivity : Activity() {
     private lateinit var quietSwitch: Switch
     private lateinit var quietStartField: EditText
     private lateinit var quietEndField: EditText
+    private lateinit var healthSwitch: Switch
+    private lateinit var smsSwitch: Switch
+    private lateinit var lifeStatus: TextView
     private lateinit var enrolButton: Button
     private lateinit var enrolStatus: TextView
     private var enrolRecorder: MediaRecorder? = null
@@ -95,6 +98,26 @@ class MainActivity : Activity() {
         enrolStatus = label(14f)
         column.addView(enrolButton)
         column.addView(enrolStatus)
+
+        column.addView(heading("Life timeline"))
+        column.addView(label(14f).apply {
+            text = "Your days on one timeline on the Pi. Each part is off until you turn it on."
+        })
+        healthSwitch = switch("Health from your watch (Health Connect)", settings.healthSync)
+        smsSwitch = switch("Money memory: bank SMS, read-only, never OTPs", settings.smsSync)
+        lifeStatus = label(14f)
+        column.addView(healthSwitch)
+        column.addView(row(
+            button(if (HealthSync.supported()) "Allow health data" else "Health needs Android 14") { allowHealth() },
+            button("Allow bank SMS") { requestPermissions(arrayOf(Manifest.permission.READ_SMS), SMS_PERMISSION) }))
+        column.addView(smsSwitch)
+        column.addView(button("Sync health and money now") { syncLife() })
+        column.addView(lifeStatus)
+        column.addView(label(14f).apply {
+            text = "Location: install the OwnTracks app and set Mode: HTTP, URL: ${settings.serverUrl}/owntracks, " +
+                "Authentication on, any username, and the Pi's token as the password. Share links, PDFs and notes " +
+                "to Jarvis from any app's Share button."
+        })
 
         column.addView(heading("Pi"))
         serverField = field("http://pi5.….ts.net:8770", settings.serverUrl, password = false)
@@ -198,6 +221,8 @@ class MainActivity : Activity() {
         settings.quietEnabled = quietSwitch.isChecked
         settings.quietStart = start
         settings.quietEnd = end
+        settings.healthSync = healthSwitch.isChecked
+        settings.smsSync = smsSwitch.isChecked
         RecorderService.instance?.refresh()
         toast("Saved")
         return true
@@ -218,6 +243,30 @@ class MainActivity : Activity() {
             runOnUiThread {
                 toast(result.message.replaceFirstChar { it.uppercase() })
                 render()
+            }
+        }
+    }
+
+    private fun allowHealth() {
+        if (!HealthSync.supported()) {
+            toast("Health Connect without extra libraries needs Android 14 or newer.")
+            return
+        }
+        requestPermissions(HealthSync.PERMISSIONS, HEALTH_PERMISSION)
+    }
+
+    private fun syncLife() {
+        if (!save()) return
+        lifeStatus.text = "Syncing…"
+        thread {
+            val results = listOfNotNull(
+                try { HealthSync.maybeRun(applicationContext, force = true) } catch (e: Exception) { "health: ${e.message}" },
+                try { SmsSync.maybeRun(applicationContext, force = true) } catch (e: Exception) { "money: ${e.message}" },
+            )
+            runOnUiThread {
+                lifeStatus.text = results.joinToString("\n").ifEmpty {
+                    "Nothing to send (turn a switch on, allow it, and Save)."
+                }
             }
         }
     }
@@ -371,6 +420,8 @@ class MainActivity : Activity() {
     companion object {
         private const val PERMISSIONS = 1
         private const val ENROL_PERMISSION = 2
+        private const val HEALTH_PERMISSION = 3
+        private const val SMS_PERMISSION = 4
         private const val ENROL_SECONDS = 30
     }
 }

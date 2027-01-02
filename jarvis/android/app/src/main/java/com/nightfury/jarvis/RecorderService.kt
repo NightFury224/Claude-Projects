@@ -222,6 +222,12 @@ class RecorderService : Service() {
 
     private val uploadTask = Runnable {
         val result = Uploader.drain(this)
+        try {  // the life timeline rides on the same loop; each sync does nothing unless on, allowed and due
+            HealthSync.maybeRun(this)
+            SmsSync.maybeRun(this)
+        } catch (e: Exception) {
+            // a failed sync is retried next time; recording and uploads are never held up by it
+        }
         uploadDelay = if (result.ok) RETRY_MIN_MS else (uploadDelay * 2).coerceAtMost(RETRY_MAX_MS)
         main.post { refresh() }
         if (foreground) scheduleUpload(if (result.pending == 0) IDLE_UPLOAD_MS else uploadDelay)

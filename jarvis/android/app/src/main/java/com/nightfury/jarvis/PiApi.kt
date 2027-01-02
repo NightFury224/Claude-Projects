@@ -25,8 +25,12 @@ object PiApi {
     fun postAudio(settings: Settings, path: String, file: File): Reply =
         request(settings, "POST", path, file.readBytes(), "audio/aac", 60_000)
 
+    fun postBytes(settings: Settings, path: String, bytes: ByteArray, type: String, headers: Map<String, String> = emptyMap()): Reply =
+        request(settings, "POST", path, bytes, type, 120_000, headers)
+
     private fun request(
         settings: Settings, method: String, path: String, body: ByteArray?, type: String?, timeoutMs: Int,
+        headers: Map<String, String> = emptyMap(),
     ): Reply {
         if (settings.token.isBlank()) return Reply(0, null, "Add the Pi's token in Jarvis first.")
         val connection = try {
@@ -39,6 +43,7 @@ object PiApi {
             connection.connectTimeout = 15_000
             connection.readTimeout = timeoutMs
             connection.setRequestProperty("Authorization", "Bearer ${settings.token}")
+            headers.forEach { (k, v) -> connection.setRequestProperty(k, v) }
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", type)

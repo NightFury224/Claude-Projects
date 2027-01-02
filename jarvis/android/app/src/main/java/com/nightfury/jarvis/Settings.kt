@@ -66,6 +66,30 @@ class Settings(context: Context) {
             prefs.edit().putBoolean("manual_pause", value).apply()
         }
 
+    /** Life timeline: sleep, steps and heart rate from Health Connect (Android 14+). Off until you turn it on. */
+    var healthSync: Boolean
+        get() = prefs.getBoolean("health_sync", false)
+        set(value) {
+            prefs.edit().putBoolean("health_sync", value).apply()
+        }
+    var lastHealthSyncMs: Long
+        get() = prefs.getLong("last_health_sync", 0L)
+        set(value) {
+            prefs.edit().putLong("last_health_sync", value).apply()
+        }
+
+    /** Money memory: bank and UPI SMS only, never OTPs, read-only. Off until you turn it on. */
+    var smsSync: Boolean
+        get() = prefs.getBoolean("sms_sync", false)
+        set(value) {
+            prefs.edit().putBoolean("sms_sync", value).apply()
+        }
+    var lastSmsDateMs: Long
+        get() = prefs.getLong("last_sms_date", 0L)
+        set(value) {
+            prefs.edit().putLong("last_sms_date", value).apply()
+        }
+
     var lastUpload: String
         get() = prefs.getString("last_upload", "not yet") ?: "not yet"
         set(value) {
