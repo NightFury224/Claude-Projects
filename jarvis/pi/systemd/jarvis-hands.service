@@ -1,0 +1,10 @@
+# The hands' clock: follow-ups, briefs before meetings, rules, page watches, mail triage.
+[Unit]
+Description=Jarvis hands
+
+[Service]
+Type=oneshot
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/handsd.py tick
+WorkingDirectory=%h/jarvis
+Nice=10
+TimeoutStartSec=20min

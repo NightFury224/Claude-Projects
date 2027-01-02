@@ -28,7 +28,8 @@ Reply with JSON only:
   "summary": "2 to 4 sentences, second person (you discussed...)",
   "facts": [{{"subject": "person, project or thing", "statement": "one self-contained sentence",
              "kind": "fact | assumption | conclusion | promise",
-             "due": "YYYY-MM-DD HH:MM or null (promises only)", "lines": [line ids]}}],
+             "due": "YYYY-MM-DD HH:MM or null (promises only)",
+             "by": "promises only: you, or the name of whoever committed", "lines": [line ids]}}],
   "ended": [ids of the existing facts above that this conversation shows are no longer true],
   "importance": 1 to 10 (10 = a decision or commitment that matters for weeks; 1 = small talk),
   "entities": [{{"name": "as said", "kind": "person | place | project | org",
@@ -36,11 +37,17 @@ Reply with JSON only:
                 "aliases": ["other names used for them"]}}],
   "howtos": [{{"title": "how to ...", "steps": "the steps as explained"}}],
   "ideas": ["product, startup or project ideas the owner voiced, one sentence each"],
-  "wins": ["things the owner achieved, shipped, fixed, learned or was praised for, one sentence each"]}}
+  "wins": ["things the owner achieved, shipped, fixed, learned or was praised for, one sentence each"],
+  "events": [{{"title": "...", "start": "YYYY-MM-DD HH:MM", "end": "YYYY-MM-DD HH:MM or null", "where": "or null",
+              "with": ["names"]}}],
+  "lists": [{{"list": "shopping | todo | books | ...", "item": "..."}}],
+  "money": [{{"who": "name", "amount": number, "direction": "owes you | you owe", "for": "what for"}}]}}
 
 Only facts worth recalling later: decisions, plans, commitments, names and roles, numbers, dates.
 A promise is something the owner or someone else committed to do. Only name entities that were
-named in the conversation. Use [] when nothing qualifies."""
+named in the conversation. Events only when a specific date and time were agreed (resolve "Thursday at 4"
+against the conversation's date). Lists: things to buy or do mentioned in passing ("we're out of milk").
+Money: only amounts actually stated. Use [] when nothing qualifies."""
 
 
 def summarise(mem, conv, cfg):
@@ -67,8 +74,14 @@ def summarise(mem, conv, cfg):
         kind = f.get("kind") if f.get("kind") in FACT_KINDS else "fact"
         line_ids = [i for i in f.get("lines") or [] if i in valid_ids]
         first = min((l["start_ms"] for l in full["lines"] if l["id"] in line_ids), default=conv["start_ms"])
-        mem.add_fact(str(f.get("subject", ""))[:80], str(f["statement"])[:400], kind, first, conv["id"],
-                     line_ids, parse_due(f.get("due"), cfg) if kind == "promise" else None)
+        fid = mem.add_fact(str(f.get("subject", ""))[:80], str(f["statement"])[:400], kind, first, conv["id"],
+                           line_ids, parse_due(f.get("due"), cfg) if kind == "promise" else None)
+        if kind == "promise" and f.get("by") not in (None, "", "null"):
+            try:
+                import everyday
+                everyday.set_promise_by(mem, fid, str(f["by"]))
+            except Exception as e:  # noqa: BLE001 - notes never fail because of a hand
+                print(f"promise by: {e}", file=sys.stderr)
         added += 1
     related_ids = {f["id"] for f in related}
     for fid in reply.get("ended") or []:
@@ -106,6 +119,29 @@ def keep_extras(mem, conv, reply, cfg):
     for win in reply.get("wins") or []:
         if str(win).strip():
             brain.add_brag(mem, day, str(win), source=f"conversation {cid}")
+    keep_for_hands(mem, cid, reply, cfg)
+
+
+def keep_for_hands(mem, cid, reply, cfg, send=None):
+    """M6: events are offered for your calendar (one tap), list items and money owed are noted."""
+    try:
+        import brief
+        import calhand
+        import everyday
+        send = send or brief.send
+        for ev in reply.get("events") or []:
+            if isinstance(ev, dict) and ev.get("start"):
+                calhand.offer(mem, ev, cid, cfg, send=send)
+        for it in reply.get("lists") or []:
+            if isinstance(it, dict) and str(it.get("item", "")).strip():
+                everyday.list_add(mem, str(it.get("list") or "todo"), str(it["item"]), f"conversation {cid}")
+        for m in reply.get("money") or []:
+            if isinstance(m, dict) and m.get("who") and isinstance(m.get("amount"), (int, float)) and m["amount"] > 0:
+                sign = -1 if "you owe" in str(m.get("direction", "")).lower() else 1
+                everyday.owe_add(mem, str(m["who"]), sign * float(m["amount"]), str(m.get("for") or ""),
+                                 f"conversation {cid}")
+    except Exception as e:  # noqa: BLE001 - notes never fail because of a hand
+        print(f"hands from conversation {cid}: {e}", file=sys.stderr)
 
 
 def parse_due(text, cfg):

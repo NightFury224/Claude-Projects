@@ -120,6 +120,11 @@ def main(argv):
             import papers
             found = papers.watch(papers.ensure(mem))
             n = papers.watch_cards(mem, found, datetime.now(tz(cfg)).strftime("%Y-%m-%d"))
+            import brief
+            import rules
+            for topic, items in found.items():
+                for it in items:
+                    rules.emit(mem, "paper", {"topic": topic, "title": it["title"], "ident": it.get("ident")}, brief.send)
             print(json.dumps({"new_papers": n}), file=sys.stderr)
         elif what == "ddp":
             draft = life.ddp_weekly(mem, cfg)

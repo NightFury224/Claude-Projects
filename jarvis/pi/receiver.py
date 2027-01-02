@@ -144,7 +144,8 @@ class Receiver(BaseHTTPRequestHandler):
                   "/entity": self.entity, "/people": self.people, "/ideas": self.ideas, "/brag": self.brag,
                   "/reflections": self.reflections, "/vault": self.vault_list, "/timeline": self.timeline_day,
                   "/money": self.money, "/places": self.places, "/library": self.library_list,
-                  "/work": self.work}
+                  "/work": self.work, "/phone/tasks": self.device_tasks, "/laptop/tasks": self.device_tasks,
+                  "/calendar.ics": self.calendar_ics}
         routes.update(getattr(self, "extra_get", {}))
         if url.path == "/ui":  # the dashboard page itself holds no data; every call it makes needs the token
             return self._page()
@@ -163,7 +164,8 @@ class Receiver(BaseHTTPRequestHandler):
         routes = {"/upload": self.upload, "/ask": self.ask, "/enrol": self.enrol, "/memo": self.memo,
                   "/forget": self.forget, "/star": self.star, "/vault": self.vault_add, "/vault/delete": self.vault_delete,
                   "/owntracks": self.owntracks, "/health": self.health_in, "/sms": self.sms_in, "/laptop": self.laptop_in,
-                  "/places": self.places_add, "/library": self.library_add, "/library/link": self.library_link}
+                  "/places": self.places_add, "/library": self.library_add, "/library/link": self.library_link,
+                  "/phone/tasks/ack": self.device_ack, "/laptop/tasks/ack": self.device_ack}
         routes.update(getattr(self, "extra_post", {}))
         path = urlparse(self.path).path
         if path not in routes:
@@ -522,6 +524,43 @@ class Receiver(BaseHTTPRequestHandler):
         finally:
             mem.close()
         self._reply(200, {"ok": True, "id": doc})
+
+    def device_tasks(self, q):
+        """The phone or the laptop companion collects the tasks you approved (each handed out once)."""
+        import devices
+        device = urlparse(self.path).path.split("/")[1]
+        mem, _ = self._memory()
+        tasks = devices.tasks_for(devices.ensure(mem), device)
+        mem.close()
+        self._reply(200, {"ok": True, "tasks": tasks})
+
+    def device_ack(self):
+        import devices
+        body = json.loads(self._body(200_000) or b"{}")
+        mem, _ = self._memory()
+        n = devices.report(devices.ensure(mem), int(body.get("id", 0)), bool(body.get("ok")), body.get("result", ""))
+        t = devices.task(mem, int(body.get("id", 0))) if n else None
+        mem.close()
+        if t and t["device"] == "laptop":
+            try:
+                import brief
+                brief.send(f"💻 Laptop task {t['id']} {'done' if body.get('ok') else 'failed'}: "
+                           f"{str(body.get('result', ''))[:3500]}")
+            except Exception as e:  # noqa: BLE001
+                print(f"laptop report: {e}", file=sys.stderr)
+        self._reply(200 if n else 404, {"ok": bool(n)})
+
+    def calendar_ics(self, q):
+        """Your Jarvis calendar for the phone's calendar app (ICSx5: username anything, password the token)."""
+        import calhand
+        mem, cfg = self._memory()
+        body = calhand.ics(calhand.ensure(mem), cfg).encode()
+        mem.close()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/calendar; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def work(self, q):
         """The dashboard's Work tab: DDP countdown, lab log, papers, thesis chapters, Accenture checklist."""

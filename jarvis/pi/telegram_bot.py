@@ -34,6 +34,10 @@ Messages:
   /cite N [N..] [ieee|apa|bibtex] · /bib · /watch add TOPIC                  paper library and watch
   /analyse [set COMMAND] · /thesis [outline A | B] · /chapter N             DDP analysis and thesis drafts
   captions on files: "paper", "lab", "data", "accenture" choose where a file goes
+  Hands (M6): /hands · /trust HAND N · /stop · /go · /waiting · /keep NAME DAYS · /birthday NAME DD-MM
+  /owe · /upi NAME AMOUNT ID · /list · /got N · /research · /draft · /code FOLDER: TASK · /watchpage URL | WHEN
+  /rule WHAT · /rules · /mail · /unsubscribe · /cal · /plan TASK 2h · /alarm 6:30 · /timer 10m · /navigate PLACE
+  /dnd on|off · /laptop FOLDER: TASK
 Approvals: approve_hook.py (a Claude Code hook) drops requests in ~/jarvis/approvals/; they arrive
 here with Allow / Deny buttons, and only your taps count.
 
@@ -64,7 +68,8 @@ HELP = ("I'm Jarvis. Ask me anything about what you've said or heard, and I'll a
         "/star — mark the last 5 minutes as important\n/ideas · /brag [text] · /howto TOPIC\n"
         "/here NAME · /where PLACE · /remind at PLACE: TEXT\n/money · /subs\nSend a document or a link to save it\n"
         "/lab · /ddp · /learn · /radar · /interview · /board · /build · /builds · /joining\n"
-        "/paper · /papers · /cite · /bib · /watch · /analyse · /thesis · /chapter · /cert · /brag review")
+        "/paper · /papers · /cite · /bib · /watch · /analyse · /thesis · /chapter · /cert · /brag review\n"
+        "/hands · /stop · /rule · /mail · /cal · /plan · /alarm · /timer · /list · /code · /laptop")
 
 
 def log(*parts):
@@ -97,6 +102,9 @@ def describe(home, cfg):
     return "\n".join(lines)
 
 
+M6_COMMANDS = ("/hands", "/stop", "/go", "/trust", "/waiting", "/keep", "/birthday", "/owe", "/upi", "/list", "/got",
+               "/research", "/draft", "/code", "/watchpage", "/unwatch", "/rule", "/rules", "/unrule", "/mail",
+               "/unsubscribe", "/cal", "/plan", "/alarm", "/timer", "/navigate", "/dnd", "/laptop")
 M5_COMMANDS = ("/paper", "/papers", "/read", "/reading", "/toread", "/pnote", "/cite", "/bib", "/watch", "/analyse",
                "/thesis", "/chapter", "/cert")
 
@@ -200,6 +208,8 @@ class Bot:
         reply_to = (m.get("reply_to_message") or {}).get("message_id")
         if reply_to and not text.startswith("/") and self.answer_drill(chat["id"], reply_to, text):
             return
+        if reply_to and not text.startswith("/") and self.redraft(chat["id"], reply_to, text):
+            return
         if not text:
             return
         cmd, _, rest = text.partition(" ")
@@ -221,6 +231,8 @@ class Bot:
             self.ask_forget(chat["id"], rest)
         elif cmd == "/status":
             self.status(chat["id"])
+        elif cmd in M6_COMMANDS:
+            threading.Thread(target=self.m6_command, args=(chat["id"], cmd, rest.strip()), daemon=True).start()
         elif cmd in M5_COMMANDS or (cmd == "/brag" and rest.strip().lower().startswith("review")) or \
                 (cmd == "/joining" and (rest.strip() in ("scan", "questions") or rest.strip().startswith("role "))):
             threading.Thread(target=self.m5_command, args=(chat["id"], cmd, rest.strip()), daemon=True).start()
@@ -470,6 +482,249 @@ class Bot:
                 subs = timeline.subscriptions(mem)
                 return self.send(chat, "\n".join(f"• {s['payee']}: ₹{s['amount']:,.0f} every ~{s['every_days']} days"
                                                   for s in subs) or "No repeating payments found yet.")
+        finally:
+            mem.close()
+
+    def edit(self, chat, message_id, text, buttons=None):
+        extra = {"reply_markup": {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]}} \
+            if buttons else {"reply_markup": {"inline_keyboard": []}}
+        try:
+            self.tg.call("editMessageText", chat_id=int(chat), message_id=int(message_id), text=text[:4000], **extra)
+        except Exception as e:  # noqa: BLE001 - an old message can't always be edited
+            log("edit:", e)
+
+    def sender(self, chat):
+        """A send function for the hands: text plus optional buttons, returning the message id."""
+        def send(text, buttons=None):
+            extra = {"reply_markup": {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]}} \
+                if buttons else {}
+            return self.send(chat, text, **extra).get("message_id")
+        return send
+
+    def hand_decision(self, q, aid, decision):
+        import hands
+        msg = q.get("message") or {}
+        mem = hands.ensure(self.memory())
+        try:
+            reply, text = hands.decide(mem, aid, decision)
+            a = hands.get(mem, aid)
+        finally:
+            mem.close()
+        if text and msg.get("message_id"):
+            buttons = [("Undo", f"ha:{aid}:undo")] if a and a["status"] == "scheduled" else None
+            self.edit(msg["chat"]["id"], msg["message_id"], text, buttons)
+        return reply
+
+    def redraft(self, chat, message_id, text):
+        """A reply to a mail draft's message replaces the draft with your wording."""
+        import hands
+        import mailhand
+        mem = hands.ensure(self.memory())
+        try:
+            row = mem.db.execute("SELECT id FROM hand_actions WHERE message_id=? AND kind='mail.send'",
+                                 (message_id,)).fetchone()
+            a = mailhand.redraft(mailhand.ensure(mem), row[0], text) if row else None
+        finally:
+            mem.close()
+        if not a:
+            return False
+        self.edit(chat, message_id, f"✋ {a['title']}\n\n{a['preview']}",
+                  [("Allow", f"ha:{a['id']}:allow"), ("Deny", f"ha:{a['id']}:deny"), ("Later", f"ha:{a['id']}:later")])
+        self.send(chat, "Draft updated with your wording. Tap Allow on it to send.")
+        return True
+
+    def rule_decision(self, msg, pid, decision):
+        import hands
+        import rules
+        mem = rules.ensure(self.memory())
+        try:
+            pending = hands._state(mem, f"rule_pending:{pid}")
+            if not pending:
+                return "That rule is gone."
+            hands._set_state(mem, f"rule_pending:{pid}", None)
+            if decision != "save":
+                text, reply = "Rule not saved.", "Cancelled."
+            else:
+                rid = rules.add(mem, pending["text"], pending["rule"])
+                text = (f"Rule {rid} saved: {pending['rule'].get('summary') or pending['text']}\n"
+                        f"For its first {hands.DRY_RUN_DAYS} days it only says what it would have done (evening digest).")
+                reply = "Saved."
+        finally:
+            mem.close()
+        if msg.get("message_id"):
+            self.edit(msg["chat"]["id"], msg["message_id"], text)
+        return reply
+
+    def m6_command(self, chat, cmd, arg):
+        import calhand
+        import devices
+        import everyday
+        import hands
+        import rules
+        import workhands
+        mem = self.memory()
+        for mod in (hands, everyday, calhand, devices, rules, workhands):
+            mod.ensure(mem)
+        send = self.sender(chat)
+        try:
+            if cmd == "/hands":
+                import handsd
+                return self.send(chat, handsd.status(mem) + "\n\n/trust HAND 1-4 · /stop pauses every hand · /go resumes")
+            if cmd == "/stop":
+                hands.stop(mem)
+                return self.send(chat, "⏸ Every hand is paused. Nothing will be sent, booked or run until /go.")
+            if cmd == "/go":
+                held = hands.go(mem)
+                self.send(chat, "▶️ Hands resumed." + (f" {len(held)} action(s) were held while paused:" if held else ""))
+                for a in held:
+                    with mem.db:
+                        mem.db.execute("UPDATE hand_actions SET status='asked' WHERE id=?", (a["id"],))
+                    send(f"✋ {a['title']}\n\n{a['preview']}",
+                         [("Allow", f"ha:{a['id']}:allow"), ("Deny", f"ha:{a['id']}:deny"), ("Later", f"ha:{a['id']}:later")])
+                return
+            if cmd == "/trust":
+                parts = arg.split()
+                if len(parts) != 2 or not parts[1].isdigit():
+                    return self.send(chat, "/trust HAND LEVEL, e.g. /trust calendar 4. Levels: " +
+                                     ", ".join(f"{k} {v}" for k, v in hands.LEVELS.items()))
+                level = hands.set_trust(mem, parts[0], int(parts[1]))
+                return self.send(chat, f"{parts[0]} is now at level {level}: {hands.LEVELS[level]}.")
+            if cmd == "/waiting":
+                mine, theirs = everyday.promises(mem)
+                out = ["Waiting on others:"] + [f"• {p['by']}: {p['statement']}" + (f" (due {stamp(p['due_ms'], self.cfg)[:10]})"
+                                                                              if p.get("due_ms") else "") for p in theirs[:15]]
+                out += ["Your promises:"] + [f"• {p['statement']}" + (f" (due {stamp(p['due_ms'], self.cfg)[:10]})"
+                                                                     if p.get("due_ms") else "") for p in mine[:15]]
+                return self.send(chat, "\n".join(out))
+            if cmd == "/keep":
+                m = re.match(r"(.+?)\s+(\d+)\s*d?\w*$", arg)
+                if not m:
+                    return self.send(chat, "/keep NAME DAYS, e.g. /keep Prof Pandhare 14")
+                everyday.set_cadence(mem, m.group(1), int(m.group(2)))
+                return self.send(chat, f"I'll remind you when it's been {m.group(2)} days since you talked to {m.group(1)}.")
+            if cmd == "/birthday":
+                m = re.match(r"(.+?)\s+(\d{1,2}[-/.]\d{1,2})$", arg)
+                if not m:
+                    return self.send(chat, "/birthday NAME DD-MM")
+                everyday.set_birthday(mem, m.group(1), m.group(2))
+                return self.send(chat, f"Saved. I'll tell you the day before and on the day.")
+            if cmd == "/owe":
+                m = re.match(r"settle\s+(\d+)", arg)
+                if m:
+                    return self.send(chat, "Settled." if everyday.owe_settle(mem, int(m.group(1))) else "No such entry.")
+                m = re.match(r"(.+?)\s+(-?\d+(?:\.\d+)?)\s*(.*)$", arg)
+                if m:
+                    everyday.owe_add(mem, m.group(1), float(m.group(2)), m.group(3))
+                b = everyday.balances(mem)
+                lines = [f"• {who} owes you ₹{v:g}" if v > 0 else f"• you owe {who} ₹{-v:g}" for who, v in b.items()]
+                return self.send(chat, "\n".join(lines) or "Nobody owes anybody. /owe NAME AMOUNT [for what] "
+                                                          "(negative if you owe them)")
+            if cmd == "/upi":
+                m = re.match(r"(.+?)\s+(\d+(?:\.\d+)?)\s+(\S+@\S+)\s*(.*)$", arg)
+                if not m:
+                    return self.send(chat, "/upi NAME AMOUNT UPI-ID [note]: a link you open to pay in your own app.")
+                link = everyday.upi_link(m.group(3), m.group(1), m.group(2), m.group(4))
+                return self.send(chat, f"Tap to open your UPI app; you check and pay there (Jarvis never pays):\n{link}")
+            if cmd == "/list":
+                m = re.match(r"add\s+(\w+)\s*:\s*(.+)$", arg)
+                if m:
+                    everyday.list_add(mem, m.group(1), m.group(2))
+                items = everyday.list_items(mem, None if m or not arg else arg.split()[0])
+                return self.send(chat, "\n".join(f"{i['id']}. [{i['list']}] {i['item']}" for i in items) or
+                                 "Lists are empty. /list add shopping: milk")
+            if cmd == "/got":
+                return self.send(chat, "Ticked." if arg.isdigit() and everyday.list_done(mem, int(arg)) else "/got N")
+            if cmd == "/research":
+                if not arg:
+                    return self.send(chat, "/research TOPIC")
+                self.send(chat, "Researching; this takes a few minutes…")
+                did, report = workhands.research(mem, arg, self.cfg)
+                return self.send(chat, report[:3900])
+            if cmd == "/draft":
+                if not arg:
+                    return self.send(chat, "/draft WHAT, e.g. /draft an expense claim for the Pune conference trip")
+                self.send(chat, "Drafting from your memory…")
+                path = workhands.draft(mem, arg, self.cfg)
+                return self.send_file(chat, path, "A draft from your memory: check every [TODO] and number.")
+            if cmd == "/code":
+                name, _, task = arg.partition(":")
+                if not task.strip():
+                    return self.send(chat, "/code FOLDER: TASK (folders in config.json \"code_folders\")")
+                self.send(chat, "Working on a copy of the folder; I'll show you the change before it touches yours…")
+                r = workhands.code_job(mem, name.strip(), task.strip(), self.cfg, send=send)
+                if not r["diff"]:
+                    return self.send(chat, f"No change made. {r['note'][:1500]}")
+                return
+            if cmd == "/watchpage":
+                url, _, cond = arg.partition("|")
+                if not cond.strip():
+                    rows = workhands.watches(mem)
+                    return self.send(chat, "\n".join(f"{w['id']}. {w['condition']} — {w['url']}" +
+                                                     (" ✅ met" if w["met"] else "") for w in rows) or
+                                     "/watchpage URL | CONDITION, e.g. /watchpage https://… | the price is under ₹3000")
+                wid = workhands.watch_add(mem, url.strip(), cond.strip())
+                return self.send(chat, f"Watching ({wid}). I check every 6 hours and tell you when it's true.")
+            if cmd == "/unwatch":
+                return self.send(chat, "Removed." if arg.isdigit() and workhands.watch_remove(mem, int(arg)) else "/unwatch N")
+            if cmd == "/rule":
+                if not arg:
+                    return self.send(chat, "/rule WHAT, e.g. /rule file every Swiggy payment as food")
+                rule = rules.parse(arg, self.cfg)
+                pid = str(int(time.time() * 1000))
+                hands._set_state(mem, f"rule_pending:{pid}", {"text": arg, "rule": rule})
+                return send(f"New rule: {rule.get('summary') or arg}\nWhen: {rule['trigger']} {json.dumps(rule.get('when'))}\n"
+                            f"Then: {rule['action']} {json.dumps(rule.get('params'))}",
+                            [("Save", f"rl:{pid}:save"), ("Cancel", f"rl:{pid}:cancel")])
+            if cmd == "/rules":
+                rows = rules.rules(mem)
+                return self.send(chat, "\n".join(f"{r['id']}. {r['text']}" + (" (dry run)" if r["dry_run"] else "") +
+                                                 ("" if r["enabled"] else " [off]") + f" — ran {r['runs']}×" for r in rows)
+                                 or "No rules yet. /rule WHAT")
+            if cmd == "/unrule":
+                return self.send(chat, "Rule off." if arg.isdigit() and rules.disable(mem, int(arg)) else "/unrule N")
+            if cmd == "/mail":
+                import mailhand
+                r = mailhand.triage(mailhand.ensure(mem), self.cfg, send=send)
+                if r is None:
+                    return self.send(chat, "No mail account yet: put it in ~/.config/jarvis/mail.env (see mailhand.py).")
+                return self.send(chat, "No new mail." if not r.get("new") else "Done.")
+            if cmd == "/unsubscribe":
+                import mailhand
+                rows = mailhand.unsubscribe_list(mailhand.ensure(mem))
+                return self.send(chat, "\n".join(f"• {r['sender']} ({r['count']}): {r['link']}" for r in rows) or
+                                 "No newsletters with an unsubscribe link yet.")
+            if cmd == "/cal":
+                m = re.match(r"add\s+(.+?)\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2})(?:\s+for\s+(\d+)\s*(m|min|h)\w*)?"
+                             r"(?:\s+(?:at|in)\s+(.+))?$", arg)
+                if m:
+                    start = calhand.parse_when(m.group(2).replace("T", " "), self.cfg)
+                    mins = int(m.group(3) or 60) * (60 if (m.group(4) or "m").startswith("h") else 1)
+                    eid = calhand.add(mem, m.group(1), start, start + mins * 60_000, m.group(5) or "")
+                    return self.send(chat, f"Added: {m.group(1)} ({calhand.describe(calhand.get(mem, eid), self.cfg)}).")
+                ev = calhand.upcoming(mem, 7)
+                return self.send(chat, "\n".join(f"• {calhand.describe(e, self.cfg)}: {e['title']}" for e in ev) or
+                                 "Nothing in the next 7 days. /cal add TITLE at YYYY-MM-DD HH:MM [for 90m] [at PLACE]")
+            if cmd == "/plan":
+                m = re.match(r"(.+?)\s+(\d+(?:\.\d+)?)\s*(h|hr|hours?|m|min)\w*(?:\s+by\s+(\d{4}-\d{2}-\d{2}))?$", arg)
+                if not m:
+                    return self.send(chat, "/plan TASK 2h [by YYYY-MM-DD]")
+                mins = int(float(m.group(2)) * (60 if m.group(3).startswith("h") else 1))
+                by = calhand.parse_when(m.group(4) + " 23:59", self.cfg) if m.group(4) else None
+                a = calhand.plan(mem, m.group(1), mins, by, self.cfg, send=send)
+                return None if a else self.send(chat, "No free slot that long before then.")
+            if cmd in ("/alarm", "/timer", "/navigate", "/dnd"):
+                a = devices.phone_request(mem, f"{cmd[1:]} {arg}")
+                return self.send(chat, f"{'📲' if a['status'] == 'done' else '⚠️'} {a['title']}: {a.get('result') or a['status']}")
+            if cmd == "/laptop":
+                folder, _, task = arg.partition(":")
+                if not task.strip():
+                    return self.send(chat, "/laptop FOLDER: TASK (folders you allowed in the laptop companion)")
+                devices.laptop_request(mem, folder.strip(), task.strip(), send=send)
+                return
+        except hands.NeverError as e:
+            self.send(chat, f"⛔ {e}")
+        except (ValueError, LLMError) as e:
+            self.send(chat, str(e))
         finally:
             mem.close()
 
@@ -792,6 +1047,12 @@ class Bot:
         elif data.startswith("ap:"):
             _, rid, decision = data.split(":")
             reply = self.decide(rid, decision)
+        elif data.startswith("ha:"):
+            _, aid, decision = data.split(":")
+            reply = self.hand_decision(q, int(aid), decision)
+        elif data.startswith("rl:"):
+            _, pid, decision = data.split(":")
+            reply = self.rule_decision(msg, pid, decision)
         elif data.startswith("fb:"):
             import brain
             _, cid, vote = data.split(":")
@@ -800,7 +1061,7 @@ class Bot:
             mem.close()
             reply = "Thanks, noted." if vote == "up" else "Got it, fewer like this."
         self.tg.call("answerCallbackQuery", callback_query_id=q["id"], text=reply[:190])
-        if msg:
+        if msg and not data.startswith(("ha:", "rl:")):   # hands and rules edit their own message (e.g. Undo)
             self.tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"],
                          text=(msg.get("text") or "") + f"\n\n→ {reply}")
 
@@ -845,8 +1106,26 @@ class Bot:
                 self.send(chat, f"Saved your voice note: {text}")
                 del self.memos[stem]
 
+    def hands_loop(self):
+        """Every few seconds: run actions whose 30 s undo window has passed, and show you the result."""
+        import hands
+        while True:
+            time.sleep(5)
+            try:
+                mem = hands.ensure(self.memory())
+                try:
+                    for a in hands.run_due(mem):
+                        if a.get("message_id") and self.owner:
+                            icon = "✅" if a["status"] == "done" else "⚠️"
+                            self.edit(int(self.owner), a["message_id"], f"{icon} {a['title']}\n{a.get('result') or ''}")
+                finally:
+                    mem.close()
+            except Exception as e:  # noqa: BLE001
+                log("hands loop:", e)
+
     def run(self):
         log("Jarvis Telegram bot running")
+        threading.Thread(target=self.hands_loop, daemon=True).start()
         while True:
             try:
                 (self.home / "approvals" / ".bot_alive").touch()   # lets approve_hook.py know we're here

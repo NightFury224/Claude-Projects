@@ -45,6 +45,15 @@ def morning(mem, cfg, out=send):
     if refl:
         head.append("Yesterday, in short:")
         head += [f"• {r}" for r in refl]
+    try:  # today's calendar
+        import calhand
+        todays = [e for e in calhand.upcoming(calhand.ensure(mem), 1)
+                  if datetime.fromtimestamp(e["start_ms"] / 1000, tz(cfg)).date() == today.date()]
+        if todays:
+            head.append("Today's calendar:")
+            head += [f"• {calhand.describe(e, cfg)}: {e['title']}" for e in todays[:8]]
+    except Exception:  # noqa: BLE001
+        pass
     try:  # DDP and career countdowns
         import ddp
         import life
@@ -76,6 +85,17 @@ def evening(mem, cfg, out=send):
     if made:
         lines.append("Promises made today:")
         lines += [f"• {p['statement']}" for p in made[:8]]
+    try:  # what the hands did today, and what still waits for you
+        import hands
+        done, waiting = hands.digest_lines(hands.ensure(mem), lo)
+        if done:
+            lines.append("\nHands today:")
+            lines += done[-15:]
+        if waiting:
+            lines.append("Still waiting for you: " + "; ".join(f"#{w['id']} {w['title'][:60]}" for w in waiting[:6]) +
+                         " (/hands)")
+    except Exception:  # noqa: BLE001 - the brief goes out regardless
+        pass
     lines.append("\nWhat went well today? Reply /brag … or send a voice note that starts with \"brag\".")
     out("\n".join(lines))
 

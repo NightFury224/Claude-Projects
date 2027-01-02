@@ -80,6 +80,7 @@ def ingest_owntracks(mem, payload, notify=None):
         add_points(mem, [(ts, lat, lon, float(m.get("acc") or 0) or None)])
         arrived = place_at(mem, lat, lon)
         if arrived and (not before or before["id"] != arrived["id"]):
+            _emit(mem, "arrival", {"place": arrived["name"]})
             for r in due_reminders(mem, arrived["id"]):
                 if notify:
                     notify(f"📍 At {arrived['name']}: {r['text']}")
@@ -356,7 +357,19 @@ def ingest_sms(mem, messages):
                  tx["mode"], tx["balance"], tx["category"], tx["ref"], str(m.get("id") or f"{m.get('date_ms')}-{hash(m.get('body'))}"),
                  str(m.get("body"))[:600]))
             n += cur.rowcount
+        if cur.rowcount:
+            _emit(mem, "transaction", {**tx, "tx_id": cur.lastrowid})
     return n
+
+
+def _emit(mem, trigger, data):
+    """Your automations (rules.py) hear about new payments and arrivals. Never fails the ingest."""
+    try:
+        import brief
+        import rules
+        rules.emit(mem, trigger, data, brief.send)
+    except Exception as e:  # noqa: BLE001
+        print(f"rules {trigger}: {e}")
 
 
 def money_summary(mem, since_ms, until_ms):
