@@ -68,7 +68,7 @@ class TranscriberTest(unittest.TestCase):
         self.assertEqual(list((home / "pending").iterdir()), [])     # nothing parked
         convs = sorted(t.mem.conversations(), key=lambda c: c["start_ms"])
         speakers = [{l["speaker"] for l in t.mem.conversation(c["id"])["lines"]} for c in convs]
-        self.assertEqual(speakers[0], {"?"})                          # before enrolment
+        self.assertEqual(speakers[0], {"other"})                      # before enrolment, re-marked once it exists
         self.assertNotIn("me", speakers[1])                           # someone else talking
         self.assertIn("me", speakers[2])                              # you
         self.assertEqual(len(list((home / "audio").rglob("*.aac"))), 3)

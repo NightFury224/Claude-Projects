@@ -36,10 +36,15 @@ import numpy as np
 
 from common import HOME, config, in_windows, local, now_ms
 from memory import Memory
-from voice import SR, VoicePrint, decode, speaker_for, speech_regions, windows
+from voice import (SR, VoicePrint, decode, loudness, speaker_for, speech_peak, speech_regions, split_by_speaker,
+                   windows)
 
 AUDIO_EXT = {".aac", ".m4a", ".ogg", ".oga", ".opus", ".mp3", ".wav", ".amr", ".3gp", ".webm"}
-FIXED = dict(beam_size=1, condition_on_previous_text=False, vad_filter=True)
+# temperature 0 only: Whisper's default retries at higher temperatures are where fluent nonsense comes from on
+# noisy ambient audio, and they multiply the time (up to 6 decodes of a piece).
+FIXED = dict(beam_size=1, condition_on_previous_text=False, vad_filter=True, temperature=0.0)
+STOCK = {"thank you", "thank you so much", "thanks for watching", "thank you for watching", "please subscribe",
+         "bye", "bye bye", "you", "okay", "so", "hmm", "subtitles by the amara org community", "music", "applause"}
 
 
 def log(*parts):
@@ -49,16 +54,20 @@ def log(*parts):
 def turns(audio, regions, limit=12.0, min_len=1.5):
     """Speech regions as transcript turns for engines without timestamps: each region is a turn,
     scraps under min_len join their neighbour, anything over limit seconds is split. 12 s, not 30:
-    these decoders stop at ~440 tokens, and dense Hindi in Devanagari reaches that in under 30 s."""
-    out = []
-    for s, e in regions:
-        if out and (e - s < min_len or s - out[-1][1] < 0.3) and e - out[-1][0] <= limit:
+    these decoders stop at ~440 tokens, and dense Hindi in Devanagari reaches that in under 30 s.
+    Regions carrying a speaker label (start, end, "me"|"other") only join a neighbour with the same label."""
+    out, labels = [], []
+    for r in regions:
+        s, e, label = r[0], r[1], (r[2] if len(r) > 2 else None)
+        if out and labels[-1] == label and (e - s < min_len or s - out[-1][1] < 0.3) and e - out[-1][0] <= limit:
             out[-1] = (out[-1][0], e)
             continue
         while e - s > limit:
             out.append((s, s + limit))
+            labels.append(label)
             s += limit
         out.append((s, e))
+        labels.append(label)
     return out
 
 
@@ -128,11 +137,11 @@ def pieces(regions, limit=28.0):
     """Speech regions grouped into pieces of at most `limit` seconds: the language is decided per piece,
     so switching between Marathi, Hindi and English across a conversation is followed."""
     out = []
-    for s, e in regions:
-        if out and e - out[-1][0][0] <= limit:
-            out[-1].append((s, e))
+    for r in regions:
+        if out and r[1] - out[-1][0][0] <= limit:
+            out[-1].append(r)
         else:
-            out.append([(s, e)])
+            out.append([r])
     return out
 
 
@@ -143,6 +152,22 @@ class Engines:
 
     def __init__(self, cfg, home=HOME):
         self.cfg, self.models, self.home = cfg, {}, Path(home)
+        self.used = {}                     # model -> when it was last used (idle ones are let go)
+
+    def release_idle(self, max_idle_s=900):
+        """Let go of speech models not used for a while (each IndicConformer holds ~700 MB). The English
+        model stays: it also picks every piece's language."""
+        import gc
+        keep = self.resolve(self.cfg["engines"]["en"]["model"]) or self.cfg["engines"]["en"]["model"]
+        gone = [m for m, t in self.used.items() if time.time() - t > max_idle_s and m in self.models and m not in
+                (keep, self.cfg["engines"]["en"]["model"])]
+        for m in gone:
+            del self.models[m]
+            del self.used[m]
+        if gone:
+            gc.collect()
+            log(f"released idle speech models: {', '.join(Path(m).name for m in gone)}")
+        return gone
 
     def resolve(self, name):
         """A model folder relative to ~/jarvis, an absolute folder, or a faster-whisper model name."""
@@ -152,6 +177,7 @@ class Engines:
         return None if "/" in name else name
 
     def _model(self, name):
+        self.used[name] = time.time()
         if name not in self.models:
             from faster_whisper import WhisperModel
             ref = self.resolve(name)
@@ -165,12 +191,13 @@ class Engines:
     def detect(self, audio, regions):
         """The most likely of the configured languages (Whisper small, limited to en/hi/mr: on FLEURS it
         told Marathi from Hindi 59 times in 60). Returns (language, probability among them)."""
-        speech = np.concatenate([audio[int(s * SR):int(e * SR)] for s, e in regions])[:30 * SR]
-        _, _, probs = self._model(self.cfg["engines"]["en"]["model"]).detect_language(speech)
-        probs = {k: p for k, p in probs if k in self.cfg["engines"]}
+        speech = np.concatenate([audio[int(r[0] * SR):int(r[1] * SR)] for r in regions])[:30 * SR]
+        _, _, all_probs = self._model(self.cfg["engines"]["en"]["model"]).detect_language(speech)
+        probs = {k: p for k, p in all_probs if k in self.cfg["engines"]}
         if not probs:
             return "hi", 0.0
         lang = max(probs, key=probs.get)
+        self.last_raw = probs[lang]        # Whisper's own confidence, before limiting to our languages
         return lang, probs[lang] / max(1e-9, sum(probs.values()))
 
     def _engine(self, key):
@@ -188,7 +215,10 @@ class Engines:
         out = []
         for group in pieces(regions, float(self.cfg.get("language_piece_s", 28))):
             lang, _ = self.detect(audio, group)
-            out += [(s, e, t, lang) for s, e, t in self._run(lang, audio, group)]
+            # Whisper unsure what language this is at all (background media, distant talk): for English,
+            # keep only lines it is confident about.
+            strict = getattr(self, "last_raw", 1.0) < float(self.cfg.get("language_min_confidence", 0.5))
+            out += [(s, e, t, lang) for s, e, t in self._run(lang, audio, group, strict)]
         return out
 
     def transcribe(self, audio, regions):
@@ -199,11 +229,12 @@ class Engines:
             share[lang] = share.get(lang, 0) + e - s
         return "+".join(sorted(share, key=share.get, reverse=True)) or "-", [(s, e, t) for s, e, t, _ in lines]
 
-    def _run(self, key, audio, regions):
+    def _run(self, key, audio, regions, strict=False):
         engine = self._engine(key)
         kind = engine.get("kind", "faster-whisper")
         if kind == "indic":
             model = self.resolve(engine["model"])
+            self.used[model] = time.time()
             if model not in self.models:
                 tokens = self.resolve(engine.get("tokens") or str(Path(engine["model"]).parent / "indicconformer-tokens.txt"))
                 self.models[model] = IndicEngine(model, tokens, self.cfg["threads"])
@@ -241,23 +272,34 @@ class Engines:
         out = []
         for seg in segments:
             text = seg.text.strip()
-            if text and not hallucinated(text, seg):
+            if text and not hallucinated(text, seg, strict):
                 out.append((lo + seg.start, lo + seg.end, text))
         return out
 
 
-def hallucinated(text, seg):
-    """Whisper's known failure modes on noise: loops and confident text over silence."""
+def hallucinated(text, seg, strict=False):
+    """Whisper's known failure modes on noise: loops, a word repeated, stock phrases from video subtitles,
+    and text it wasn't confident of. strict: Whisper wasn't sure of the language either (background media,
+    distant talk), so only confident lines stay."""
     raw = text.encode()
     if len(raw) > 40 and len(raw) / max(1, len(zlib.compress(raw))) > 2.4:
         return True
-    words, run, longest = text.lower().split(), 1, 1
+    words, run, longest = re.findall(r"[\w']+", text.lower()), 1, 1
     for a, b in zip(words, words[1:]):
         run = run + 1 if a == b else 1
         longest = max(longest, run)
-    if longest >= 5:
+    if longest >= 4:
         return True
-    return getattr(seg, "no_speech_prob", 0) > 0.6 and getattr(seg, "avg_logprob", 0) < -1.0
+    if len(words) >= 4 and max(words.count(w) for w in set(words)) / len(words) >= 0.6:
+        return True
+    no_speech, logprob = getattr(seg, "no_speech_prob", 0.0), getattr(seg, "avg_logprob", 0.0)
+    if seg is not None and logprob < -1.0:
+        return True
+    if " ".join(words) in STOCK and (strict or no_speech > 0.2 or logprob < -0.5):
+        return True
+    if strict and seg is not None and (logprob < -0.7 or no_speech > 0.4):
+        return True
+    return no_speech > 0.6 and logprob < -1.0
 
 
 def route_memo(mem, text, when, cfg):
@@ -324,7 +366,38 @@ class Transcriber:
         self.voice.me = vec
         seconds = sum(e - s for s, e in speech_regions(audio))
         log(f"voice print learned from {seconds:.0f} s of speech in {Path(path).name}")
+        try:
+            self.relabel()          # lines stored before you were enrolled get marked now
+        except Exception as e:  # noqa: BLE001
+            log("relabel failed:", e)
         return seconds
+
+    def relabel(self):
+        """Lines marked "?" (transcribed before your voice print existed) get "me" or "other" from their chunk's
+        audio, while it is still kept (keep_audio_days). Returns how many lines changed."""
+        if self.voice is None or self.voice.me is None:
+            return 0
+        threshold = self.cfg["me_threshold"]
+        changed = 0
+        rows = self.mem.db.execute("SELECT DISTINCT s.chunk, c.start_ms, c.audio_path FROM segments s JOIN chunks c "
+                                   "ON c.name = s.chunk WHERE s.speaker = '?' AND c.audio_path IS NOT NULL").fetchall()
+        for chunk, start_ms, audio_path in rows:
+            if not audio_path or not Path(audio_path).exists():
+                continue
+            audio = decode(audio_path)
+            scored = self.voice.label_windows(audio, speech_regions(audio, threshold=float(self.cfg.get("vad_threshold", 0.5))))
+            me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
+            with self.mem.db:
+                for seg in self.mem.db.execute("SELECT id, start_ms, end_ms FROM segments WHERE chunk=? AND speaker='?'",
+                                               (chunk,)).fetchall():
+                    who = speaker_for((seg[1] - start_ms) / 1000, (seg[2] - start_ms) / 1000, scored, threshold)
+                    if who != "?":
+                        self.mem.db.execute("UPDATE segments SET speaker=? WHERE id=?", (who, seg[0]))
+                        changed += 1
+                self.mem.db.execute("UPDATE chunks SET me_ms=? WHERE name=?", (int(me_s * 1000), chunk))
+        if changed:
+            log(f"marked {changed} earlier lines as yours or others' now that your voice print exists")
+        return changed
 
     def _enrol_waiting(self):
         for path in sorted(p for p in (self.home / "enrol").iterdir() if p.suffix.lower() in AUDIO_EXT):
@@ -384,11 +457,26 @@ class Transcriber:
             shutil.move(str(path), self.home / "failed" / path.name)
             self.mem.record_chunk(name, start_ms, dur_ms, "failed")
             return
-        regions = speech_regions(audio)
+        regions = speech_regions(audio, threshold=float(self.cfg.get("vad_threshold", 0.5)))
         speech_s = sum(e - s for s, e in regions)
         if speech_s < 1.0:
+            # Say why it counted as silent, so missed speech can be told from real silence: how loud the audio
+            # was, and the most the speech detector believed anyone was talking.
+            peak, rms = loudness(audio)
+            try:
+                vad_peak = speech_peak(audio)
+            except Exception:  # noqa: BLE001
+                vad_peak = -1
+            log(f"{path.name}: silent ({speech_s:.1f} s speech; peak {peak:.0f} dBFS, rms {rms:.0f} dBFS, "
+                f"speech detector max {vad_peak:.2f})")
             self.mem.record_chunk(name, start_ms, dur_ms, "silent")
-            path.unlink(missing_ok=True)
+            keep_days = float(self.cfg.get("keep_silent_days", 0))
+            if keep_days > 0:       # debugging missed speech: keep silent chunks for a while to listen to
+                day = self.home / "silent" / local(start_ms, self.cfg).strftime("%Y-%m-%d")
+                day.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(path), day / path.name)
+            else:
+                path.unlink(missing_ok=True)
             return
         first = start_ms + int(regions[0][0] * 1000)
         last = start_ms + int(regions[-1][1] * 1000)
@@ -433,7 +521,7 @@ class Transcriber:
         t0 = time.time()
         if audio is None:
             audio = decode(path)
-            regions = speech_regions(audio)
+            regions = speech_regions(audio, threshold=float(self.cfg.get("vad_threshold", 0.5)))
         have_print = self.voice is not None and self.voice.me is not None
         if scored is None:
             scored = self.voice.label_windows(audio, regions) if have_print else []
@@ -442,7 +530,8 @@ class Transcriber:
         threshold = self.cfg["me_threshold"]
         speech_s = sum(e - s for s, e in regions)
         me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
-        detailed = self.engines.transcribe_lines(audio, regions)
+        # With your voice print, turns are cut where the voice changes, so your words get lines of their own.
+        detailed = self.engines.transcribe_lines(audio, split_by_speaker(regions, scored, threshold) if scored else regions)
         share = {}
         for s, e, _, line_lang in detailed:
             share[line_lang] = share.get(line_lang, 0) + e - s
@@ -538,6 +627,7 @@ class Transcriber:
             busy = self.step()
             if time.time() - last_housekeeping > 600:
                 self.housekeeping()
+                self.engines.release_idle(float(self.cfg.get("release_models_after_s", 900)))
                 last_housekeeping = time.time()
             if not busy:
                 time.sleep(20)
@@ -546,6 +636,8 @@ class Transcriber:
 def main(argv):
     if len(argv) >= 2 and argv[0] == "enrol":
         Transcriber().enrol(argv[1])
+    elif argv and argv[0] == "relabel":
+        print(f"{Transcriber().relabel()} lines re-marked")
     elif len(argv) >= 2 and argv[0] == "try":
         t = Transcriber()
         audio = decode(argv[1])

@@ -202,6 +202,9 @@ class LibraryTest(unittest.TestCase):
         cid = m.db.execute("SELECT id FROM library_chunks WHERE doc_id=?", (did,)).fetchone()[0]
         saved = ask.complete
         ask.complete = lambda p, cfg=None: json.dumps({"answer": f"It was 0.72 [D{cid}].", "cited": [f"D{cid}"]})
+        import embed
+        saved_get, embed.get = embed.get, lambda *a, **k: None   # never the real Pi's meaning model in a test
+        self.addCleanup(setattr, embed, "get", saved_get)
         try:
             out = ask.answer(m, "What was the heat exchanger effectiveness?")
         finally:

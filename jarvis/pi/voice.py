@@ -20,17 +20,50 @@ def decode(path):
     return np.frombuffer(raw, dtype=np.float32).copy()
 
 
-def speech_regions(audio, min_silence_ms=500):
-    """[(start_s, end_s)] where someone is speaking (Silero VAD, as bundled with faster-whisper)."""
+def loudness(audio):
+    """(peak dBFS, rms dBFS): to tell a quiet pocket recording from a silent one."""
+    import numpy as np
+    if len(audio) == 0:
+        return -120.0, -120.0
+    peak = float(np.max(np.abs(audio)))
+    rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
+    return 20 * np.log10(max(peak, 1e-6)), 20 * np.log10(max(rms, 1e-6))
+
+
+def levelled(audio, target_peak=0.5, max_gain=8.0):
+    """Quiet audio (the phone in a pocket) brought up to a normal level, for the speech detector only."""
+    import numpy as np
+    peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+    if peak <= 0 or peak >= target_peak:
+        return audio
+    return (audio * min(target_peak / peak, max_gain)).astype(np.float32)
+
+
+def speech_regions(audio, min_silence_ms=500, threshold=0.5, level=True):
+    """[(start_s, end_s)] where someone is speaking (Silero VAD, as bundled with faster-whisper). Quiet audio
+    is levelled first (up to 18 dB), so distant speech isn't lost below the detector's threshold."""
     from faster_whisper.vad import VadOptions, get_speech_timestamps
-    stamps = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=min_silence_ms))
+    stamps = get_speech_timestamps(levelled(audio) if level else audio,
+                                   VadOptions(min_silence_duration_ms=min_silence_ms, threshold=threshold))
     return [(s["start"] / SR, s["end"] / SR) for s in stamps]
+
+
+def speech_peak(audio):
+    """The highest speech probability Silero gives anywhere in the audio (for the log: near 0 means silence,
+    0.3-0.5 means speech the detector wasn't sure of)."""
+    import numpy as np
+    from faster_whisper.vad import get_vad_model
+    a = levelled(audio)
+    a = np.pad(a, (0, 512 - len(a) % 512))
+    probs = get_vad_model()(a)
+    return float(np.max(probs)) if len(probs) else 0.0
 
 
 def windows(regions, size=WINDOW_S, min_size=MIN_WINDOW_S):
     """Split speech regions into comparison windows."""
     out = []
-    for start, end in regions:
+    for r in regions:
+        start, end = r[0], r[1]
         t = start
         while end - t >= min_size:
             out.append((t, min(t + size, end)))
@@ -74,6 +107,24 @@ class VoicePrint:
     def label_windows(self, audio, regions):
         """[(start_s, end_s, score)] for each speech window."""
         return [(s, e, self.score(audio[int(s * SR):int(e * SR)])) for s, e in windows(regions)]
+
+
+def split_by_speaker(regions, scored, threshold):
+    """Speech regions cut where the voice changes between you and someone else, as (start, end, "me"|"other"),
+    so a line never spans both (engines that write one line per turn would otherwise mix you into others)."""
+    out = []
+    for start, end in regions:
+        inside = [(s, e, "me" if sc >= threshold else "other") for s, e, sc in scored if s >= start - 1e-6 and e <= end + 1e-6]
+        if not inside:
+            out.append((start, end, out[-1][2] if out else "other"))
+            continue
+        cur_s, cur_label = start, inside[0][2]
+        for s, e, label in inside[1:]:
+            if label != cur_label:
+                out.append((cur_s, s, cur_label))
+                cur_s, cur_label = s, label
+        out.append((cur_s, end, cur_label))
+    return out
 
 
 def speaker_for(seg_start, seg_end, scored, threshold):

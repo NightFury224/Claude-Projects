@@ -105,5 +105,87 @@ class EnginesTest(unittest.TestCase):
         self.assertEqual({(t, lang) for _, _, t, lang in lines}, {("[apex-ct2-int8]", "hi")})
 
 
+class FieldFixesTest(EnginesTest):
+    """Fixes from the first real recordings on the Pi (2 Jan 2027)."""
+
+    def test_whisper_never_guesses_at_higher_temperatures(self):
+        self.assertEqual(transcriber.FIXED["temperature"], 0.0)
+
+    def test_hallucination_filter(self):
+        seg = lambda lp=-0.3, ns=0.05: type("S", (), {"avg_logprob": lp, "no_speech_prob": ns})
+        H = transcriber.hallucinated
+        self.assertTrue(H("Thank you.", seg(ns=0.3)))                      # subtitle stock phrase over noise
+        self.assertFalse(H("Thank you.", seg()))                           # said clearly: kept
+        self.assertTrue(H("Thank you.", seg(), strict=True))               # Whisper unsure of the language: dropped
+        self.assertTrue(H("so so so so and then", seg()))                  # a word repeated
+        self.assertTrue(H("yes yes no yes yes", seg()))                    # one word is most of the line
+        self.assertTrue(H("We will now discuss the quarterly figures", seg(lp=-1.2)))
+        self.assertTrue(H("We will now discuss the quarterly figures", seg(lp=-0.8), strict=True))
+        self.assertFalse(H("We will now discuss the quarterly figures", seg(lp=-0.8)))
+
+    def test_unsure_language_makes_english_strict(self):
+        audio = np.zeros(30 * SR, np.float32)
+        eng = self.engines([{"en": 0.3, "hi": 0.1, "ja": 0.6}])            # mostly not our languages: media, noise
+        calls = []
+        eng._run = lambda key, a, group, strict=False: calls.append((key, strict)) or []
+        eng.transcribe_lines(audio, [(0, 10)])
+        self.assertEqual(calls, [("en", True)])
+        eng = self.engines([{"en": 0.9}])
+        eng._run = lambda key, a, group, strict=False: calls.append((key, strict)) or []
+        eng.transcribe_lines(audio, [(0, 10)])
+        self.assertEqual(calls[-1], ("en", False))
+
+    def test_turns_keep_speakers_apart(self):
+        from voice import split_by_speaker
+        regions = [(0.0, 10.0)]
+        scored = [(0.0, 2.0, 0.1), (2.0, 4.0, 0.1), (4.0, 6.0, 0.8), (6.0, 8.0, 0.1), (8.0, 10.0, 0.1)]
+        split = split_by_speaker(regions, scored, 0.4)
+        self.assertEqual(split, [(0.0, 4.0, "other"), (4.0, 6.0, "me"), (6.0, 10.0, "other")])
+        self.assertEqual(transcriber.turns(None, split, limit=20), [(0.0, 4.0), (4.0, 6.0), (6.0, 10.0)])
+        self.assertEqual(transcriber.turns(None, [(0.0, 4.0), (4.1, 6.0)], limit=20), [(0.0, 6.0)])  # no labels: merged
+        self.assertEqual(transcriber.pieces(split, 28), [split])
+
+    def test_idle_models_are_let_go(self):
+        eng = self.engines([{"mr": 0.9}])
+        eng.transcribe_lines(np.zeros(10 * SR, np.float32), [(0, 5)])
+        mr = next(m for m in eng.models if m.endswith("mr.int8.onnx"))
+        eng.models["small"], eng.used["small"] = object(), 0               # idle for ages, but it picks languages
+        eng.used[mr] -= 3600
+        self.assertEqual([Path(m).name for m in eng.release_idle(900)], ["indicconformer-mr.int8.onnx"])
+        self.assertNotIn(mr, eng.models)
+        self.assertIn("small", eng.models)                                  # the language picker stays
+
+    def test_quiet_audio_is_levelled_for_the_detector(self):
+        from voice import levelled, loudness
+        quiet = (0.01 * np.sin(np.arange(SR) / 5)).astype(np.float32)
+        self.assertAlmostEqual(float(np.max(np.abs(levelled(quiet)))), 0.08, places=2)   # capped at 8x (18 dB)
+        loud = (0.9 * np.sin(np.arange(SR) / 5)).astype(np.float32)
+        self.assertIs(levelled(loud), loud)
+        self.assertAlmostEqual(loudness(loud)[0], -0.9, places=0)
+
+    def test_relabel_after_enrolment(self):
+        import memory
+        mem = memory.Memory(self.home / "memory.db", me_min_ms=0)
+        mem.add_segments("1798900000000_30000", [
+            {"start_ms": 1798900000000, "end_ms": 1798900004000, "speaker": "?", "text": "a"},
+            {"start_ms": 1798900010000, "end_ms": 1798900014000, "speaker": "?", "text": "b"}])
+        audio_file = self.home / "c.aac"
+        audio_file.write_bytes(b"x")
+        mem.record_chunk("1798900000000_30000", 1798900000000, 30000, "kept", 8000, 0, "hi", audio_file, None, None)
+        mem.close()
+        t = transcriber.Transcriber(self.cfg, self.home)
+        t.voice = type("V", (), {"me": 1, "label_windows": lambda self, a, r: [(0, 4, 0.8), (10, 14, 0.1)]})()
+        saved = transcriber.decode, transcriber.speech_regions
+        transcriber.decode = lambda p: np.zeros(30 * SR, np.float32)
+        transcriber.speech_regions = lambda a, **k: [(0, 4), (10, 14)]
+        try:
+            self.assertEqual(t.relabel(), 2)
+        finally:
+            transcriber.decode, transcriber.speech_regions = saved
+        self.assertEqual([r[0] for r in t.mem.db.execute("SELECT speaker FROM segments ORDER BY id")], ["me", "other"])
+        self.assertEqual(t.mem.db.execute("SELECT me_ms FROM chunks").fetchone()[0], 4000)
+        t.mem.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -91,6 +91,10 @@ class Receiver(BaseHTTPRequestHandler):
         sys.stderr.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {self.client_address[0]} {fmt % args}\n")
 
     def _reply(self, code, payload):
+        if code >= 400 and code != 401:   # say why in the journal (never the token; payloads carry no secrets)
+            sys.stderr.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {self.client_address[0]} "
+                             f"{urlparse(self.path).path} -> {code}: {payload.get('error', '')}"
+                             f"{' (' + self.headers.get('X-Start-Ms', '') + ')' if self.headers.get('X-Start-Ms') else ''}\n")
         body = json.dumps(payload).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
