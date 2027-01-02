@@ -102,7 +102,7 @@ say "4/5  Services (systemd user units)"
 systemctl --user daemon-reload
 systemctl --user enable --now jarvis-server.service jarvis-transcriber.service jarvis-notes.timer \
   jarvis-reflect.timer jarvis-brief-morning.timer jarvis-brief-evening.timer jarvis-weekly.timer \
-  jarvis-radar.timer jarvis-build.timer jarvis-ddp.timer jarvis-brief-drill.timer
+  jarvis-radar.timer jarvis-build.timer jarvis-ddp.timer jarvis-brief-drill.timer jarvis-papers.timer
 systemctl --user restart jarvis-server.service jarvis-transcriber.service
 (cd "$DEST" && "$DEST/venv/bin/python" embed.py backfill) || true   # index what's already stored
 if [ -s "$HOME/.config/jarvis/telegram_token" ]; then

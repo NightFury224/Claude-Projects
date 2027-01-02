@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS builds(id INTEGER PRIMARY KEY, spec TEXT, slug TEXT, 
   created_ms INTEGER, done_ms INTEGER, note TEXT);
 CREATE TABLE IF NOT EXISTS joining(id INTEGER PRIMARY KEY, item TEXT, done INTEGER DEFAULT 0, created_ms INTEGER);
 CREATE TABLE IF NOT EXISTS settings_kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS certs(id INTEGER PRIMARY KEY, name TEXT, target_day TEXT, done_day TEXT, created_ms INTEGER);
 """
 DEFAULT_TOPICS = [
     "Python for data work (pandas, numpy)", "SQL: joins, aggregation and window functions",
@@ -35,6 +36,10 @@ DEFAULT_TOPICS = [
 def ensure(mem):
     if not getattr(mem, "_life", False):
         mem.db.executescript(SCHEMA)
+        cols = {r[1] for r in mem.db.execute("PRAGMA table_info(joining)")}
+        if "due_day" not in cols:
+            mem.db.execute("ALTER TABLE joining ADD COLUMN due_day TEXT")
+            mem.db.execute("ALTER TABLE joining ADD COLUMN source TEXT")
         mem._life = True
     return mem
 
@@ -266,10 +271,11 @@ def build_by_key(mem, key):
 
 
 # ---------------------------------------------------------------------- Accenture joining checklist
-def joining_add(mem, item):
+def joining_add(mem, item, due_day=None, source=None):
     ensure(mem)
     with mem.db:
-        return mem.db.execute("INSERT INTO joining(item, created_ms) VALUES (?,?)", (item.strip()[:300], now())).lastrowid
+        return mem.db.execute("INSERT INTO joining(item, created_ms, due_day, source) VALUES (?,?,?,?)",
+                              (item.strip()[:300], now(), due_day, source)).lastrowid
 
 
 def joining_done(mem, iid):
@@ -284,4 +290,167 @@ def joining_list(mem, cfg=None):
     days = None
     if date:
         days = (datetime.strptime(date, "%Y-%m-%d").date() - datetime.now(tz(cfg or config())).date()).days
-    return {"date": date, "days_left": days, "items": [dict(r) for r in mem.db.execute("SELECT * FROM joining ORDER BY done, id")]}
+    return {"date": date, "days_left": days, "role": kv_get(mem, "accenture_role"),
+            "items": [dict(r) for r in mem.db.execute("SELECT * FROM joining ORDER BY done, COALESCE(due_day, '9999'), id")]}
+
+
+JOINING_SCAN = """These are documents the owner saved about joining Accenture (offer letter, HR emails,
+onboarding notes). Pull out what he has to do and when. Only what the documents say; no generic advice.
+
+{docs}
+
+ALREADY ON HIS CHECKLIST: {have}
+
+Reply with JSON only: {{"joining_date": "YYYY-MM-DD or null", "location": "or null", "role": "job title or null",
+"steps": [{{"item": "one action, e.g. 'Upload PAN and Aadhaar on the onboarding portal'", "due": "YYYY-MM-DD or null"}}],
+"documents": ["documents to keep ready"], "contacts": [{{"name": "...", "role": "HR, buddy, ..."}}]}}"""
+
+
+def _same(a, b):
+    wa, wb = set(re.findall(r"\w{3,}", a.lower())), set(re.findall(r"\w{3,}", b.lower()))
+    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.6
+
+
+def joining_scan(mem, cfg=None):
+    """Read new documents in your "accenture" library collection (or any mentioning Accenture and joining)
+    and add their steps, due dates and documents to the checklist. Never touches Accenture's systems."""
+    import library
+    ensure(mem)
+    library.ensure(mem)
+    done = set(kv_get(mem, "joining_scanned", []))
+    docs = [d for d in mem.db.execute(
+        "SELECT id, title FROM documents WHERE collection='accenture' OR (COALESCE(collection, '') NOT IN "
+        "('radar', 'papers') AND (lower(title) LIKE '%accenture%' OR id IN (SELECT doc_id FROM library_chunks "
+        "WHERE lower(text) LIKE '%accenture%' AND (lower(text) LIKE '%joining%' OR lower(text) LIKE '%onboarding%' "
+        "OR lower(text) LIKE '%offer letter%'))))")
+        if d["id"] not in done]
+    if not docs:
+        return None
+    text = ""
+    for d in docs:
+        body = " ".join(r[0] for r in mem.db.execute("SELECT text FROM library_chunks WHERE doc_id=? ORDER BY page, id",
+                                                      (d["id"],)))
+        text += f"\n--- {d['title']} ---\n{body[:8000]}"
+    have = [i["item"] for i in joining_list(mem, cfg)["items"]]
+    r = parse_json(complete(JOINING_SCAN.format(docs=text[:30000], have=json.dumps(have[:60])), cfg))
+    added = []
+    for st in r.get("steps") or []:
+        item = str((st or {}).get("item") or "").strip()
+        due = (st or {}).get("due")
+        due = due if isinstance(due, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", due) else None
+        if item and not any(_same(item, h) for h in have + added):
+            joining_add(mem, item, due, "documents")
+            added.append(item)
+    for doc_name in r.get("documents") or []:
+        item = f"Keep ready: {doc_name}"
+        if not any(_same(item, h) for h in have + added):
+            joining_add(mem, item, None, "documents")
+            added.append(item)
+    found_date = r.get("joining_date") if isinstance(r.get("joining_date"), str) and \
+        re.fullmatch(r"\d{4}-\d{2}-\d{2}", r.get("joining_date") or "") else None
+    if found_date and not kv_get(mem, "joining_date"):
+        kv_set(mem, "joining_date", found_date)
+    if r.get("role") and not kv_get(mem, "accenture_role"):
+        kv_set(mem, "accenture_role", str(r["role"])[:120])
+    kv_set(mem, "joining_scanned", sorted(done | {d["id"] for d in docs}))
+    return {"added": added, "joining_date": found_date, "contacts": r.get("contacts") or [], "docs": len(docs)}
+
+
+QUESTIONS = """The owner joins Accenture as "{role}". Write the 10 most useful questions for his first weeks,
+grouped for his manager, his onboarding buddy and HR: how success is measured, the project and client, tools
+and access, learning and certifications, working norms. Specific, not generic. Use anything relevant from
+his notes: {notes}
+
+Reply with JSON only: {{"manager": ["..."], "buddy": ["..."], "hr": ["..."]}}"""
+
+
+def first_questions(mem, cfg=None):
+    role = kv_get(mem, "accenture_role") or "Associate Software Engineer / analyst, AI & Data"
+    notes = "; ".join(i["item"] for i in joining_list(mem, cfg)["items"][:20])
+    return parse_json(complete(QUESTIONS.format(role=role, notes=notes or "none"), cfg))
+
+
+# ---------------------------------------------------------------------- learning path and certifications
+PATH = """Make a 12-week learning path for someone about to start as "{role}" at Accenture, who is a
+mechanical engineering dual degree graduate comfortable with Python. 20 minutes a day. Each week: a goal, the
+topics, and one small hands-on exercise. Suggest at most 2 certifications worth doing in the first 6 months,
+with why.
+
+Reply with JSON only: {{"weeks": [{{"week": 1, "goal": "...", "topics": ["..."], "exercise": "..."}}],
+"certifications": [{{"name": "...", "why": "..."}}]}}"""
+
+
+def learning_path(mem, cfg=None, make=False):
+    path = kv_get(mem, "learning_path")
+    if path and not make:
+        return path
+    role = kv_get(mem, "accenture_role") or "AI & Data analyst"
+    path = parse_json(complete(PATH.format(role=role), cfg))
+    kv_set(mem, "learning_path", path)
+    seen, new_topics = set(), []
+    for w in path.get("weeks") or []:
+        for t in w.get("topics") or []:
+            if str(t).lower() not in seen:
+                seen.add(str(t).lower())
+                new_topics.append(str(t))
+    if new_topics:
+        set_topics(mem, new_topics[:24])       # drills follow the path
+    return path
+
+
+def cert_add(mem, name, target_day=None):
+    ensure(mem)
+    with mem.db:
+        return mem.db.execute("INSERT INTO certs(name, target_day, created_ms) VALUES (?,?,?)",
+                              (name.strip()[:160], target_day, now())).lastrowid
+
+
+def cert_done(mem, cid, day=None):
+    ensure(mem)
+    with mem.db:
+        return mem.db.execute("UPDATE certs SET done_day=? WHERE id=?",
+                              (day or datetime.now().strftime("%Y-%m-%d"), cid)).rowcount
+
+
+def certs(mem):
+    ensure(mem)
+    return [dict(r) for r in mem.db.execute("SELECT * FROM certs ORDER BY done_day IS NOT NULL, target_day, id")]
+
+
+# ---------------------------------------------------------------------- brag review
+REVIEW = """Draft a self-review from the owner's brag document below (his own notes of wins, feedback and
+lessons, by date). Group into: Impact, Skills grown, Feedback received, Lessons and next goals. Keep every
+claim traceable to an entry (add its date in brackets); don't invent or inflate. First person, under 400 words.
+
+{entries}
+
+Reply with JSON only: {{"review": "the draft in Markdown"}}"""
+
+
+def brag_review(mem, since_day, cfg=None):
+    import brain
+    entries = brain.brag_entries(brain.ensure(mem), since_day)
+    if not entries:
+        return None
+    text = "\n".join(f"- {e['day']}: {e['text']}" for e in entries)
+    return str(parse_json(complete(REVIEW.format(entries=text[:16000]), cfg)).get("review", ""))
+
+
+def career_lines(mem, cfg=None, today=None):
+    """For the morning brief: joining countdown, steps due within a week, certification targets close by."""
+    ensure(mem)
+    today = today or datetime.now(tz(cfg or config())).date()
+    lines = []
+    j = joining_list(mem, cfg)
+    if j["date"]:
+        left = (datetime.strptime(j["date"], "%Y-%m-%d").date() - today).days
+        if left >= 0:
+            lines.append(f"Accenture: joining in {left} days ({j['date']}).")
+    soon = (today + timedelta(days=7)).strftime("%Y-%m-%d")
+    for i in j["items"]:
+        if not i["done"] and i.get("due_day") and i["due_day"] <= soon:
+            lines.append(f"• due {i['due_day'][5:]}: {i['item']}")
+    for c in certs(mem):
+        if not c["done_day"] and c["target_day"] and c["target_day"] <= (today + timedelta(days=14)).strftime("%Y-%m-%d"):
+            lines.append(f"• certification target {c['target_day'][5:]}: {c['name']}")
+    return lines

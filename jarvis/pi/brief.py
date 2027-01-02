@@ -45,6 +45,13 @@ def morning(mem, cfg, out=send):
     if refl:
         head.append("Yesterday, in short:")
         head += [f"• {r}" for r in refl]
+    try:  # DDP and career countdowns
+        import ddp
+        import life
+        line = ddp.countdown_line(cfg, today.date())
+        head += ([line] if line else []) + life.career_lines(life.ensure(mem), cfg, today.date())
+    except Exception:  # noqa: BLE001 - the brief goes out regardless
+        pass
     out("\n".join(head))
     quiet = brain.quiet_kinds(mem)
     sent = 0

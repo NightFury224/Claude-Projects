@@ -1,0 +1,10 @@
+[Unit]
+Description=Jarvis paper watch, nightly at 02:30
+
+[Timer]
+OnCalendar=*-*-* 02:30
+Persistent=false
+Unit=jarvis-research@papers.service
+
+[Install]
+WantedBy=timers.target

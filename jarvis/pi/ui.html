@@ -49,7 +49,7 @@ async function api(path, body, raw, headers) {
 const fmt = ms => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const day0 = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 let day = day0();
-const TABS = { day: "Today", ask: "Ask", people: "People", money: "Money", library: "Library", places: "Places", ideas: "Ideas & wins", vault: "Vault" };
+const TABS = { day: "Today", ask: "Ask", people: "People", money: "Money", library: "Library", places: "Places", ideas: "Ideas & wins", work: "Work", vault: "Vault" };
 $("#tabs").innerHTML = Object.entries(TABS).map(([k, v]) => `<button data-t="${k}" onclick="show('${k}')">${v}</button>`).join("");
 async function show(t) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
@@ -104,6 +104,21 @@ const VIEWS = {
     const [i, b] = await Promise.all([api("/ideas"), api("/brag")]);
     $("#view").innerHTML = `<div class="card"><b>Ideas</b>${i.ideas.map(x => `<div class="item">${x.mentions > 1 ? `<b>${x.mentions}×</b> ` : ""}${esc(x.text)}</div>`).join("") || "<p class='muted'>None yet.</p>"}</div>` +
       `<div class="card"><b>Brag document</b>${b.brag.slice().reverse().map(x => `<div class="item"><span class="t">${esc(x.day)}</span> ${esc(x.text)}</div>`).join("") || "<p class='muted'>No wins logged yet.</p>"}</div>`;
+  },
+  async work() {
+    const d = await api("/work");
+    const cd = d.countdown.map(c => `<b>${c.days}</b> days to the ${esc(c.what)} (${esc(c.day)})`).join(" · ");
+    const j = d.joining;
+    $("#view").innerHTML = `<div class="card"><b>DDP</b><div class="item">${cd || "<span class='muted'>No DDP dates set.</span>"}</div>` +
+      d.chapters.map(c => `<div class="item">${c.n}. ${esc(c.title)} <span class="muted">${c.updated_ms ? "draft " + new Date(c.updated_ms).toLocaleDateString() : "not drafted"}</span></div>`).join("") + `</div>` +
+      `<div class="card"><b>Lab log</b>${d.lab.map(e => `<div class="item"><span class="t">${new Date(e.ts_ms).toLocaleDateString()}</span> <b>${esc(e.experiment || "")}</b> ${esc(e.text)}` +
+        (Object.keys(e.parameters || {}).length ? `<div class="muted">${Object.entries(e.parameters).map(([k, v]) => esc(k) + ": " + esc(v)).join(" · ")}</div>` : "") +
+        (e.results ? `<div>Results: ${esc(e.results)}</div>` : "") + (e.files.length ? `<div class="muted">📎 ${e.files.map(f => esc(f.name)).join(", ")}</div>` : "") + `</div>`).join("") ||
+        "<p class='muted'>No entries yet. /lab TEXT, or a voice note that starts with \"lab\".</p>"}</div>` +
+      `<div class="card"><b>Papers</b> <span class="muted">${d.watch.length ? "watching: " + d.watch.map(esc).join(", ") : ""}</span>${d.papers.map(p => `<div class="item"><span class="t">${esc(p.status)}</span> ${esc(p.cite)} <span class="muted">[${esc(p.key)}]</span></div>`).join("") || "<p class='muted'>No papers yet. /paper DOI on Telegram.</p>"}</div>` +
+      `<div class="card"><b>Accenture</b> <span class="muted">${j.date ? `joining ${esc(j.date)} (${j.days_left} days)` : "no joining date yet"}${j.role ? " · " + esc(j.role) : ""}</span>` +
+        j.items.map(i => `<div class="item">${i.done ? "✓" : "○"} ${esc(i.item)} ${i.due_day ? `<span class="muted">due ${esc(i.due_day)}</span>` : ""}</div>`).join("") +
+        d.certs.map(c => `<div class="item">🎓 ${c.done_day ? "✓" : "○"} ${esc(c.name)} <span class="muted">${esc(c.target_day || "")}</span></div>`).join("") + `</div>`;
   },
   async vault() {
     const d = await api("/vault");

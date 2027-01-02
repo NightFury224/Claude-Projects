@@ -27,7 +27,13 @@ Messages:
   /radar add TOPIC · /radar · /radar now TOPIC         startup radar (overnight web research)
   /interview start [NAME] · /interview stop · /board   customer interviews and the problem board
   /build IDEA · /builds     prototype factory (built overnight, private tailnet link)
-  /joining [add ITEM | done N | date YYYY-MM-DD]       Accenture joining checklist
+  /joining [add ITEM | done N | date YYYY-MM-DD | scan | questions | role TITLE]   Accenture joining copilot
+  /learn path · /cert add NAME by DATE · /cert done N  learning path and certifications
+  /brag review [since YYYY-MM-DD]                      a self-review drafted from your brag document
+  /paper DOI|arXiv|link · /papers [query|to read|reading|read] · /read N · /reading N · /pnote N TEXT
+  /cite N [N..] [ieee|apa|bibtex] · /bib · /watch add TOPIC                  paper library and watch
+  /analyse [set COMMAND] · /thesis [outline A | B] · /chapter N             DDP analysis and thesis drafts
+  captions on files: "paper", "lab", "data", "accenture" choose where a file goes
 Approvals: approve_hook.py (a Claude Code hook) drops requests in ~/jarvis/approvals/; they arrive
 here with Allow / Deny buttons, and only your taps count.
 
@@ -37,6 +43,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -56,7 +63,8 @@ HELP = ("I'm Jarvis. Ask me anything about what you've said or heard, and I'll a
         "/status — how the Pi is doing\n/who NAME — a person's page · /people · /crm\n"
         "/star — mark the last 5 minutes as important\n/ideas · /brag [text] · /howto TOPIC\n"
         "/here NAME · /where PLACE · /remind at PLACE: TEXT\n/money · /subs\nSend a document or a link to save it\n"
-        "/lab · /ddp · /learn · /radar · /interview · /board · /build · /builds · /joining")
+        "/lab · /ddp · /learn · /radar · /interview · /board · /build · /builds · /joining\n"
+        "/paper · /papers · /cite · /bib · /watch · /analyse · /thesis · /chapter · /cert · /brag review")
 
 
 def log(*parts):
@@ -89,6 +97,10 @@ def describe(home, cfg):
     return "\n".join(lines)
 
 
+M5_COMMANDS = ("/paper", "/papers", "/read", "/reading", "/toread", "/pnote", "/cite", "/bib", "/watch", "/analyse",
+               "/thesis", "/chapter", "/cert")
+
+
 class Telegram:
     def __init__(self, token, api=API):
         self.base, self.files = f"{api}/bot{token}/", f"{api}/file/bot{token}/"
@@ -100,6 +112,27 @@ class Telegram:
             body = json.load(r)
         if not body.get("ok"):
             raise RuntimeError(f"Telegram {method}: {body.get('description')}")
+        return body["result"]
+
+    def send_file(self, chat_id, path, caption="", photo=False):
+        """Upload a file (a figure, a chapter draft, references.bib) as multipart form data."""
+        import uuid
+        path = Path(path)
+        boundary = uuid.uuid4().hex
+        field = "photo" if photo else "document"
+        parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n{int(chat_id)}\r\n'.encode()]
+        if caption:
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n{caption[:1000]}\r\n'
+                         .encode())
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{path.name}"\r\n'
+                     f'Content-Type: application/octet-stream\r\n\r\n'.encode() + path.read_bytes() + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode())
+        req = urllib.request.Request(self.base + ("sendPhoto" if photo else "sendDocument"), data=b"".join(parts),
+                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            body = json.load(r)
+        if not body.get("ok"):
+            raise RuntimeError(f"Telegram upload: {body.get('description')}")
         return body["result"]
 
     def download(self, file_id):
@@ -157,7 +190,11 @@ class Bot:
         if m.get("voice") or m.get("audio"):
             return self.save_memo(chat["id"], (m.get("voice") or m.get("audio"))["file_id"])
         if m.get("document"):
-            return self.save_document(chat["id"], m["document"])
+            return threading.Thread(target=self.save_document, args=(chat["id"], m["document"], m.get("caption") or ""),
+                                    daemon=True).start()
+        if m.get("photo"):
+            return threading.Thread(target=self.save_photo, args=(chat["id"], m["photo"][-1], m.get("caption") or ""),
+                                    daemon=True).start()
         if re.fullmatch(r"https?://\S+", text):
             return self.save_link(chat["id"], text)
         reply_to = (m.get("reply_to_message") or {}).get("message_id")
@@ -184,6 +221,9 @@ class Bot:
             self.ask_forget(chat["id"], rest)
         elif cmd == "/status":
             self.status(chat["id"])
+        elif cmd in M5_COMMANDS or (cmd == "/brag" and rest.strip().lower().startswith("review")) or \
+                (cmd == "/joining" and (rest.strip() in ("scan", "questions") or rest.strip().startswith("role "))):
+            threading.Thread(target=self.m5_command, args=(chat["id"], cmd, rest.strip()), daemon=True).start()
         elif cmd in ("/who", "/people", "/crm", "/star", "/ideas", "/brag", "/howto"):
             self.brain_command(chat["id"], cmd, rest.strip())
         elif cmd == "/exam":
@@ -302,23 +342,74 @@ class Bot:
     def status(self, chat):
         self.send(chat, describe(self.home, self.cfg))
 
-    def save_document(self, chat, doc):
+    def save_document(self, chat, doc, caption=""):
+        """Where a file goes depends on its caption: "paper" (paper library), "lab" or "data" (DDP lab
+        log), "accenture", "hr", "offer" or "joining" (joining checklist); anything else: your library."""
         import library
         import tempfile
         if doc.get("file_size", 0) > 20_000_000:
             return self.send(chat, "That file is over Telegram's 20 MB bot limit; share it from the app instead.")
         data = self.tg.download(doc["file_id"])
         name = re.sub(r"[^\w.\- ]+", "_", doc.get("file_name") or "document")[:120]
+        word = (caption.strip().split() or [""])[0].lower().strip(":")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / name
             path.write_bytes(data)
             mem = self.memory()
             try:
-                did = library.add_file(mem, path, name)
+                if word in ("lab", "data"):
+                    return self.send(chat, self._lab_file(mem, path, name, caption))
+                if word == "paper":
+                    return self.send(chat, self._paper_pdf(mem, path, name, caption))
+                collection = "accenture" if word in ("accenture", "hr", "offer", "joining") else None
+                did = library.add_file(mem, path, name, collection=collection)
                 pages = mem.db.execute("SELECT pages FROM documents WHERE id=?", (did,)).fetchone()[0]
             finally:
                 mem.close()
         self.send(chat, f"Saved {name} to your library ({pages} page{'s' if pages != 1 else ''}). Ask me about it any time.")
+        if collection:
+            self.m5_command(chat, "/joining", "scan")
+
+    def save_photo(self, chat, photo, caption=""):
+        import library
+        import tempfile
+        data = self.tg.download(photo["file_id"])
+        word = (caption.strip().split() or [""])[0].lower().strip(":")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / f"photo-{time.strftime('%Y%m%d-%H%M%S')}.jpg"
+            path.write_bytes(data)
+            mem = self.memory()
+            try:
+                if word in ("lab", "data"):
+                    return self.send(chat, self._lab_file(mem, path, path.name, caption))
+                library.add_file(mem, path, path.name)
+            finally:
+                mem.close()
+        self.send(chat, "Saved the photo to your library" + (" (its text is searchable)." if shutil.which("tesseract")
+                                                             else "."))
+
+    def _lab_file(self, mem, path, name, caption):
+        import ddp
+        f = ddp.attach_file(ddp.ensure(mem), path, name, caption)
+        where = {"photo": "a lab photo", "data": "a data file (also in ddp/data for /analyse)", "file": "a lab file"}
+        return f"Saved as {where[f['kind']]}, linked to lab entry {f['entry_id']}."
+
+    def _paper_pdf(self, mem, path, name, caption):
+        import papers
+        papers.ensure(mem)
+        p, did = papers.add_pdf(mem, path, name)
+        if not p:
+            kind, ident = papers.identify(caption)
+            if kind:
+                try:
+                    p, _ = papers.add(mem, caption, fetch_pdf=False)
+                    with mem.db:
+                        mem.db.execute("UPDATE papers SET doc_id=? WHERE id=?", (did, p["id"]))
+                except (ValueError, OSError) as e:
+                    return f"Saved the PDF, but couldn't look up {ident}: {e}"
+        if not p:
+            return "Saved the PDF to your library, but found no DOI in it. Send /paper DOI to add its details."
+        return f"Added [{p['key']}] {papers.ieee(p)}\nIts pages are searchable; /cite {p['id']} to cite it."
 
     def save_link(self, chat, url):
         import library
@@ -382,6 +473,137 @@ class Bot:
         finally:
             mem.close()
 
+    def send_file(self, chat, path, caption="", photo=False):
+        try:
+            self.tg.send_file(chat, path, caption, photo=photo)
+        except Exception as e:  # noqa: BLE001 - say where it is instead
+            self.send(chat, f"{caption}\n(couldn't upload {Path(path).name}: {e}; it's at {path})")
+
+    def m5_command(self, chat, cmd, arg):
+        import ddp
+        import life
+        import papers
+        mem = ddp.ensure(papers.ensure(self.memory()))
+        try:
+            if cmd == "/paper":
+                if not arg:
+                    return self.send(chat, "/paper DOI, arXiv id or link; /paper sN adds one the watch found.")
+                if re.fullmatch(r"s\d+", arg):
+                    item = papers.seen_item(mem, int(arg[1:]))
+                    if not item or not item["ident"]:
+                        return self.send(chat, "I don't have that suggestion, or it has no DOI or arXiv id.")
+                    arg = item["ident"]
+                p, new = papers.add(mem, arg)
+                pdf = " Its PDF is in your library." if p.get("doc_id") else " Send its PDF with caption \"paper\" to search its pages."
+                return self.send(chat, f"{'Added' if new else 'Already have'} [{p['key']}] (#{p['id']}) {papers.ieee(p)}" +
+                                 (pdf if new else ""))
+            if cmd == "/papers":
+                status = arg if arg in papers.STATUSES else None
+                rows = papers.papers(mem, "" if status else arg, status)
+                if not rows:
+                    return self.send(chat, "No papers yet. /paper DOI, or send a PDF with caption \"paper\".")
+                return self.send(chat, "\n".join(f"#{p['id']} [{p['status']}] {p['title'][:90]} ({p['year']}) [{p['key']}]"
+                                                 for p in rows[:30]))
+            if cmd in ("/read", "/reading", "/toread"):
+                status = {"/read": "read", "/reading": "reading", "/toread": "to read"}[cmd]
+                n = papers.set_status(mem, arg, status) if arg else 0
+                return self.send(chat, f"Marked {status}." if n else f"Which paper? {cmd} N (from /papers)")
+            if cmd == "/pnote":
+                pid, _, text = arg.partition(" ")
+                return self.send(chat, "Note added." if text and papers.add_note(mem, pid, text) else "/pnote N your note")
+            if cmd == "/cite":
+                parts = arg.split()
+                style = parts[-1].lower() if parts and parts[-1].lower() in papers.STYLES else "ieee"
+                ids = [x for x in parts if x.lower() not in papers.STYLES]
+                out = papers.cite(mem, ids, style) if ids else []
+                return self.send(chat, "\n\n".join(out) if out else "/cite N [N ...] [ieee|apa|bibtex]")
+            if cmd == "/bib":
+                path = ddp.folder("thesis") / "library.bib"
+                path.write_text(papers.bib_file(mem), encoding="utf-8")
+                return self.send_file(chat, path, f"All {len(papers.papers(mem, limit=10_000))} papers as BibTeX.")
+            if cmd == "/watch":
+                if arg.startswith("add "):
+                    papers.add_topic(mem, arg[4:])
+                    return self.send(chat, "Watching it. New papers arrive in your morning brief.")
+                if arg.startswith("remove "):
+                    return self.send(chat, "Removed." if papers.remove_topic(mem, arg[7:]) else "Not on the list.")
+                t = papers.topics(mem)
+                return self.send(chat, ("Watching:\n" + "\n".join(f"• {x}" for x in t)) if t else
+                                 "No topics. /watch add visual SLAM for warehouse robots")
+            if cmd == "/analyse":
+                if arg.startswith("set "):
+                    ddp.set_analysis_cmd(arg[4:])
+                    self.cfg = config()
+                    return self.send(chat, f"Analysis command set. It runs in {ddp.folder('analysis')}; data files you "
+                                           f"send with caption \"data\" land in {ddp.folder('data')}.")
+                self.send(chat, "Running your analysis…")
+                r = ddp.run_analysis(mem, self.cfg)
+                head = ("✅ " if r["ok"] else "❌ ") + (r["summary"] or r["stdout"][-1500:] or "no output")
+                self.send(chat, head)
+                for f in r["figures"][:6]:
+                    self.send_file(chat, f, Path(f).name, photo=f.lower().endswith((".png", ".jpg")))
+                return
+            if cmd == "/thesis":
+                if arg.startswith("outline "):
+                    ddp.set_outline(mem, arg[8:].split("|"))
+                lines = [ddp.countdown_line(self.cfg) or "Set the DDP dates in config.json (ddp.report_day, ddp.talk_day)."]
+                for c in ddp.chapters(mem):
+                    lines.append(f"{c['n']}. {c['title']}" + (f" — draft {stamp(c['updated_ms'], self.cfg)[:10]}"
+                                                                 if c.get("updated_ms") else ""))
+                lines.append("/chapter N drafts one from your lab log, papers and notes. /thesis outline A | B | C")
+                return self.send(chat, "\n".join(lines))
+            if cmd == "/chapter":
+                if not arg.isdigit():
+                    return self.send(chat, "/chapter N (from /thesis)")
+                self.send(chat, "Assembling the draft from your notes; this takes a minute or two…")
+                r = ddp.draft_chapter(mem, int(arg), self.cfg)
+                todo = ("\nStill missing: " + "; ".join(map(str, r["todo"][:6]))) if r["todo"] else ""
+                self.send_file(chat, r["path"], f"Chapter {r['n']}: {r['title']}, {r['words']} words, "
+                                                f"{len(r['cited'])} papers cited. A draft from your notes: rewrite it in your words.")
+                self.send_file(chat, ddp.folder("thesis") / "references.bib", "references.bib for the cited papers.")
+                return self.send(chat, todo.strip()) if todo else None
+            if cmd == "/cert":
+                if arg.startswith("add "):
+                    m = re.match(r"add (.+?)(?: by (\d{4}-\d{2}-\d{2}))?$", arg)
+                    life.cert_add(mem, m.group(1), m.group(2))
+                elif arg.startswith("done ") and arg[5:].strip().isdigit():
+                    life.cert_done(mem, int(arg[5:]))
+                rows = life.certs(mem)
+                return self.send(chat, "\n".join(f"{'✓' if c['done_day'] else '○'} {c['id']}. {c['name']}" +
+                                                 (f" (target {c['target_day']})" if c["target_day"] and not c["done_day"] else "")
+                                                 for c in rows) or "No certifications. /cert add NAME by YYYY-MM-DD")
+            if cmd == "/brag":
+                m = re.search(r"(\d{4}-\d{2}-\d{2})", arg)
+                since = m.group(1) if m else time.strftime("%Y-%m-%d", time.localtime(time.time() - 183 * 86400))
+                review = life.brag_review(mem, since, self.cfg)
+                return self.send(chat, review or "Your brag document is empty so far. /brag TEXT or a voice note starting \"brag\".")
+            if cmd == "/joining":
+                if arg == "scan":
+                    r = life.joining_scan(mem, self.cfg)
+                    if not r:
+                        return self.send(chat, "No new joining documents. Send your offer letter or HR mail as a file "
+                                               "with caption \"accenture\".")
+                    extra = f" Joining date: {r['joining_date']}." if r["joining_date"] else ""
+                    return self.send(chat, f"Read {r['docs']} document(s): added {len(r['added'])} item(s) to your "
+                                           f"checklist.{extra} /joining to see it.")
+                if arg == "questions":
+                    q = life.first_questions(mem, self.cfg)
+                    out = []
+                    for who in ("manager", "buddy", "hr"):
+                        if q.get(who):
+                            out.append({"manager": "Your manager", "buddy": "Your buddy", "hr": "HR"}[who] + ":")
+                            out += [f"• {x}" for x in q[who]]
+                    return self.send(chat, "\n".join(out) or "No questions came back; try again.")
+                if arg.startswith("role "):
+                    life.kv_set(mem, "accenture_role", arg[5:].strip())
+                    return self.send(chat, "Role saved. /learn path makes a learning path for it.")
+        except LLMError as e:
+            self.send(chat, f"The model didn't answer: {e}")
+        except (ValueError, OSError) as e:
+            self.send(chat, str(e))
+        finally:
+            mem.close()
+
     def answer_drill(self, chat, message_id, text):
         import life
         mem = life.ensure(self.memory())
@@ -413,6 +635,11 @@ class Bot:
                 return self.send(chat, f"Subject: {draft['subject']}\n\n{draft['body']}" if draft
                                  else "No lab entries in the last 7 days to draft from.")
             if cmd == "/learn":
+                if arg.startswith("path"):
+                    path = life.learning_path(mem, self.cfg, make=arg.strip() == "path new" or not life.kv_get(mem, "learning_path"))
+                    out = [f"Week {w.get('week')}: {w.get('goal')} — {w.get('exercise', '')}" for w in path.get("weeks") or []]
+                    out += ["Certifications worth it:"] + [f"• {c.get('name')}: {c.get('why')}" for c in path.get("certifications") or []]
+                    return self.send(chat, "\n".join(out) + "\n\nDrills now follow this path. /cert add NAME by YYYY-MM-DD to track one.")
                 if arg.startswith("topics"):
                     extra = arg[6:].strip()
                     if extra.startswith("add "):

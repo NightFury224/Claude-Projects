@@ -22,7 +22,8 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 >    files to `~/jarvis`, makes a venv, downloads four models once (~1.4 GB: speaker, Whisper small,
 >    Hinglish Apex, e5 search), and installs systemd **user** units: `jarvis-server`, `jarvis-transcriber`,
 >    and timers for notes, the nightly review (03:15), briefs (07:30, 21:30), a learning drill (08:30),
->    startup radar (01:30), prototype builds (04:00), a weekly summary (Sunday) and the DDP draft (Friday).
+>    startup radar (01:30), a paper watch (02:30), prototype builds (04:00), a weekly summary (Sunday) and the
+>    DDP draft (Friday).
 >    It backs up anything it replaces to `~/jarvis/.bak` and adds a line to `~/pi-setup-log.md`. The
 >    downloads take a while; let it finish.
 > 4. Check it works: `systemctl --user status jarvis-server jarvis-transcriber`,

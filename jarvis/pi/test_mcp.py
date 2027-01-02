@@ -53,7 +53,7 @@ class McpTest(unittest.TestCase):
         names = [t["name"] for t in self.send("tools/list")["result"]["tools"]]
         self.assertEqual(names, ["search_memory", "recent_conversations", "get_conversation", "memory_facts",
                                  "open_promises", "person_page", "list_people", "howto", "reflections", "ideas",
-                                 "brag_document", "remember"])
+                                 "brag_document", "papers", "lab_log", "remember"])
         self.assertFalse(any("vault" in n for n in names))            # the vault never reaches a model
         found = self.tool("search_memory", query="lab timetable")["content"][0]["text"]
         self.assertIn("you · conversation 1: Ravi, let's move", found)
@@ -71,6 +71,16 @@ class McpTest(unittest.TestCase):
         self.assertIn("person: Ravi (labmate)", page)
         self.assertIn("Lab meeting moved", page)                  # a fact naming him
         self.assertIn("hold reset", self.tool("howto", topic="DAQ reset")["content"][0]["text"])
+        import life
+        import papers
+        mem = papers.ensure(life.ensure(Memory(Path(self.dir.name) / "memory.db")))
+        papers.store(mem, {"doi": "10.1/x", "title": "Lidar drift", "authors": [{"family": "Rao", "given": "Anu"}],
+                           "year": 2026, "venue": "IEEE RA-L"})
+        life.lab_entry(mem, "Drift 4 cm with EKF")
+        mem.close()
+        self.assertIn("[rao2026lidar] (to read) A. Rao, \u201cLidar drift,\u201d IEEE RA-L, 2026. doi: 10.1/x.",
+                      self.tool("papers", query="lidar")["content"][0]["text"])
+        self.assertIn("Drift 4 cm with EKF", self.tool("lab_log")["content"][0]["text"])
         self.assertTrue(self.tool("nope")["isError"])
         self.assertEqual(self.send("bogus/method")["error"]["code"], -32601)
 

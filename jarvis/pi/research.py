@@ -6,6 +6,7 @@
   research.py build        build the next queued prototype (a static web app) in its own folder;
                            its private tailnet link arrives as a card in the morning
   research.py ddp          draft the weekly DDP update from your lab journal (Fridays)
+  research.py papers       look for new papers on your /watch topics (arXiv, OpenAlex); they arrive as cards
 
 Both radar and build use Claude Code on your plan. Research may only search and read the web. Builds may
 only read and write files inside that prototype's folder (checked: a write elsewhere is refused), with no
@@ -115,6 +116,11 @@ def main(argv):
             print(json.dumps({"radar_doc": radar(mem, cfg)}), file=sys.stderr)
         elif what == "build":
             print(json.dumps({"build": build(mem, cfg)}), file=sys.stderr)
+        elif what == "papers":
+            import papers
+            found = papers.watch(papers.ensure(mem))
+            n = papers.watch_cards(mem, found, datetime.now(tz(cfg)).strftime("%Y-%m-%d"))
+            print(json.dumps({"new_papers": n}), file=sys.stderr)
         elif what == "ddp":
             draft = life.ddp_weekly(mem, cfg)
             if draft:

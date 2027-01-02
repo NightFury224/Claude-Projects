@@ -3,7 +3,7 @@
 A personal memory assistant. Your phone listens, the Pi stores and transcribes, and later you can ask
 questions about past conversations.
 
-**Built:** milestones M0 to M4 of the plan and the approved Beyond builds. Tested in the cloud, including
+**Built:** milestones M0 to M5 of the plan and the approved Beyond builds. Tested in the cloud, including
 real speech and real Claude Code; **not yet run on the Pi or your phone**.
 
 1. **Capture**: the phone app records in 5-minute chunks and uploads them to the Pi over Tailscale.
@@ -19,6 +19,9 @@ real speech and real Claude Code; **not yet run on the Pi or your phone**.
    a library of PDFs, notes and links, laptop activity, all on one day view at `http://<pi>:8770/ui`.
 8. **Beyond**: DDP lab journal and weekly draft, AI & Data drills, brag document, idea journal, startup
    radar, interview copilot, prototype factory, founder CRM, Accenture joining checklist.
+9. **DDP and career** (M5): a paper library with citations and a nightly paper watch, the lab journal as a
+   structured experiment log with photos and data files, your analysis rerun on new data, thesis chapter
+   drafts from your own notes, and an Accenture joining copilot that reads your offer and HR mail.
 
 Speech engines (see `BAKEOFF.md`): Whisper `small` for English, and Whisper-Hindi2Hinglish-Apex for Hindi
 and mixed speech, which writes Hindi in Latin letters ("main kal lab mein tha"). On test audio in the
@@ -140,7 +143,34 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 - **Laptop**: `laptop_events` accepts `POST /laptop {"events": [{"ts_ms", "app", "window", "text"}]}`; a
   Windows sender for screenpipe is the next step.
 
-## 5. Telegram commands
+## 5. DDP and career (M5)
+
+- **Papers**: `/paper 10.xxxx/...` or an arXiv id or link adds it (details from Crossref or arXiv; arXiv PDFs
+  come too). Send a PDF with caption **paper** and its DOI is found on the first page. `/papers`, `/reading N`,
+  `/read N`, `/pnote N TEXT`, `/cite 1 3 ieee` (or `apa`, `bibtex`), `/bib` sends everything as BibTeX.
+  `/watch add visual SLAM for factory trolleys`: each night at 02:30 new papers from arXiv and OpenAlex
+  arrive as a morning card; `/paper s12` adds one.
+- **Lab log**: `/lab TEXT` or a voice note starting "lab". Every few minutes new entries are turned into
+  experiment, parameters, results, issues and next steps. Photos and files sent with caption **lab** or
+  **data** are linked to the entry from the last 6 hours (data files also go to `~/jarvis/ddp/data`).
+- **Analysis**: put your script in `~/jarvis/ddp/analysis`, then `/analyse set python3 analyse.py` once.
+  `/analyse` runs it (it gets `DATA_DIR` and `OUT_DIR`), sends the figures it writes to `OUT_DIR`, and says what
+  changed since the last run.
+- **Thesis**: `/thesis` shows the outline and the countdown (report 23 June, presentation 30 June; change them
+  with `"ddp": {"report_day": ..., "talk_day": ...}` in `~/jarvis/config.json`). `/thesis outline A | B | C`
+  sets chapters. `/chapter N` assembles a draft from your lab log, papers, library and notes, cites only papers
+  in your library (`[@key]`), marks what's missing as `[TODO]`, and sends it with `references.bib`. It is a
+  starting point from your own material: rewrite it in your words and follow your department's and guide's
+  rules on AI assistance.
+- **Accenture**: send your offer letter or HR mail as a file with caption **accenture** (or **hr**, **offer**):
+  its steps, due dates, documents and joining date go into `/joining`. `/joining questions` gives questions for
+  your first weeks; `/joining role TITLE`; `/learn path` makes a 12-week path that the daily drills follow;
+  `/cert add NAME by YYYY-MM-DD`; `/brag review` drafts a self-review from your brag document. Jarvis never
+  touches Accenture's own systems.
+- The morning brief carries the DDP and joining countdowns, steps due this week and certification targets.
+  The dashboard's **Work** tab shows all of it.
+
+## 6. Telegram commands
 
 | Command | What it does |
 |---|---|
@@ -154,9 +184,14 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 | `/radar add TOPIC` · `/radar now TOPIC` | startup radar: overnight web research into your library |
 | `/interview start [NAME]` · `/interview stop` · `/board` | interview copilot and problem board (ask for consent first) |
 | `/build IDEA` · `/builds` | prototype factory: built overnight, private `/p/...` link |
-| `/joining [add ITEM / done N / date YYYY-MM-DD]` · `/exam add Q \| A` · `/status` | checklist; memory exam; Pi status |
+| `/joining [add ITEM / done N / date YYYY-MM-DD / scan / questions / role TITLE]` | Accenture joining copilot |
+| `/learn path` · `/cert add NAME by DATE` · `/brag review` | learning path, certifications, self-review |
+| `/paper` · `/papers` · `/read N` · `/cite N [style]` · `/bib` · `/watch add TOPIC` | paper library and watch |
+| `/analyse [set CMD]` · `/thesis` · `/chapter N` | DDP analysis reruns and chapter drafts |
+| `/exam add Q \| A` · `/status` | memory exam; Pi status |
 
-Voice notes that start with **brag**, **idea** or **lab** are filed there automatically.
+Voice notes that start with **brag**, **idea** or **lab** are filed there automatically. A file's caption
+(**paper**, **lab**, **data**, **accenture**) decides where it goes; with no caption it goes to your library.
 
 ## Known limits of this first version
 
@@ -191,6 +226,7 @@ Voice notes that start with **brag**, **idea** or **lab** are filed there automa
 | `pi/reflect.py`, `pi/brief.py`, `pi/exam.py` | Nightly reflection, briefs and drills on Telegram, the memory exam. |
 | `pi/timeline.py`, `pi/library.py`, `pi/ui.html` | Places, health, money, laptop; the library; the dashboard. |
 | `pi/life.py`, `pi/research.py` | DDP journal, drills, interviews, prototypes, joining; radar and builds. |
+| `pi/papers.py`, `pi/ddp.py` | Paper library and watch; structured lab log, analysis reruns, thesis drafts. |
 | `BAKEOFF.md` | How the speech models were chosen, with results. |
 | `pi/systemd/` | The user units. |
 | `pi/test_*.py` | Tests. Stdlib ones: `python3 test_memory.py` etc.; `test_transcriber.py` needs the venv and audio. |

@@ -11,6 +11,7 @@ person_page, list_people, howto, reflections, ideas, brag_document. (The vault i
 import json
 import sys
 import traceback
+from pathlib import Path
 
 from common import HOME, config, now_ms, stamp
 from memory import Memory
@@ -64,6 +65,16 @@ TOOLS = [
     {"name": "brag_document",
      "description": "The owner's wins, achievements and praise, by day, for reviews and reflection.",
      "inputSchema": {"type": "object", "properties": {"since": {"type": "string", "description": "YYYY-MM-DD"}}}},
+    {"name": "papers",
+     "description": "The owner's DDP paper library: reading list with status and notes, searchable, with "
+                    "citations in IEEE, APA or BibTeX. The full text of saved PDFs is in search_memory's library.",
+     "inputSchema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "words in title, authors, abstract or notes (optional)"},
+         "style": {"type": "string", "enum": ["ieee", "apa", "bibtex"], "description": "citation style"}}}},
+    {"name": "lab_log",
+     "description": "The owner's DDP lab journal as a structured experiment log: what was done, parameters, "
+                    "results, issues and next steps, with linked photos and data files; plus the report countdown.",
+     "inputSchema": {"type": "object", "properties": {"days": {"type": "number", "description": "last N days (default 30)"}}}},
     {"name": "remember",
      "description": "Save a note to the owner's memory, for something they asked you to remember.",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
@@ -160,6 +171,26 @@ def run_tool(name, args, mem, cfg):
     if name == "brag_document":
         rows = brain.brag_entries(mem, args.get("since") or None)
         return "\n".join(f"{r['day']}: {r['text']}" for r in rows) or "No wins recorded yet."
+    if name == "papers":
+        import papers
+        papers.ensure(mem)
+        fmt = papers.STYLES.get(args.get("style") or "ieee", papers.ieee)
+        rows = papers.papers(mem, args.get("query") or "")
+        if not rows:
+            return "No papers in the library" + (" match that." if args.get("query") else " yet.")
+        return "\n\n".join(f"#{p['id']} [{p['key']}] ({p['status']}) {fmt(p)}" +
+                            (f"\nNotes: {p['notes']}" if p.get("notes") else "") for p in rows[:25])
+    if name == "lab_log":
+        import ddp
+        rows = ddp.lab_log(ddp.ensure(mem), now_ms() - int(float(args.get("days") or 30) * 86_400_000))
+        head = ddp.countdown_line(cfg)
+        body = "\n".join(f"{stamp(e['ts_ms'], cfg)} · {e.get('experiment') or 'entry'}: {e['text']}"
+                         + (f" | parameters {json.dumps(e['parameters'], ensure_ascii=False)}" if e["parameters"] else "")
+                         + (f" | results: {e['results']}" if e.get("results") else "")
+                         + (f" | issues: {e['issues']}" if e.get("issues") else "")
+                         + (f" | files: {', '.join(Path(f['path']).name for f in e['files'])}" if e["files"] else "")
+                         for e in rows)
+        return (head + "\n" if head else "") + (body or "No lab entries in that time.")
     if name == "remember":
         text = str(args.get("text", "")).strip()
         if not text:

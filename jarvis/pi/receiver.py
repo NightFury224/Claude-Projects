@@ -143,7 +143,8 @@ class Receiver(BaseHTTPRequestHandler):
                   "/conversation": self.one_conversation, "/clip": self.clip, "/enrol/status": self.enrol_status,
                   "/entity": self.entity, "/people": self.people, "/ideas": self.ideas, "/brag": self.brag,
                   "/reflections": self.reflections, "/vault": self.vault_list, "/timeline": self.timeline_day,
-                  "/money": self.money, "/places": self.places, "/library": self.library_list}
+                  "/money": self.money, "/places": self.places, "/library": self.library_list,
+                  "/work": self.work}
         routes.update(getattr(self, "extra_get", {}))
         if url.path == "/ui":  # the dashboard page itself holds no data; every call it makes needs the token
             return self._page()
@@ -521,6 +522,24 @@ class Receiver(BaseHTTPRequestHandler):
         finally:
             mem.close()
         self._reply(200, {"ok": True, "id": doc})
+
+    def work(self, q):
+        """The dashboard's Work tab: DDP countdown, lab log, papers, thesis chapters, Accenture checklist."""
+        import ddp
+        import life
+        import papers
+        mem, cfg = self._memory()
+        mem = ddp.ensure(papers.ensure(mem))
+        lab = ddp.lab_log(mem, limit=30)
+        for e in lab:
+            e["files"] = [{"kind": f["kind"], "name": Path(f["path"]).name} for f in e["files"]]
+        out = {"countdown": [{"what": w, "day": d, "days": n} for w, d, n in ddp.countdown(cfg)],
+               "lab": lab, "papers": [{k: p[k] for k in ("id", "key", "title", "year", "status", "venue")}
+                                      | {"cite": papers.ieee(p)} for p in papers.papers(mem, limit=100)],
+               "chapters": ddp.chapters(mem), "watch": papers.topics(mem), "joining": life.joining_list(mem, cfg),
+               "certs": life.certs(mem)}
+        mem.close()
+        self._reply(200, {"ok": True, **out})
 
     def library_list(self, q):
         import library

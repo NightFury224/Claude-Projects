@@ -133,10 +133,26 @@ def analyse_interviews(mem, cfg):
                 print(f"interview {iv['id']}: {e}", file=sys.stderr)
 
 
+def career_and_lab(mem, cfg):
+    """New lab journal entries become structured rows; new joining documents feed the checklist."""
+    try:
+        import ddp
+        import life
+        if ddp.structure_pending(ddp.ensure(mem), cfg):
+            print("lab log updated", file=sys.stderr)
+        r = life.joining_scan(mem, cfg)
+        if r and r["added"]:
+            import brief
+            brief.send(f"Added {len(r['added'])} step(s) from your joining documents to the checklist. /joining")
+    except (LLMError, ValueError) as e:
+        print(f"lab/joining: {e}", file=sys.stderr)
+
+
 def run(limit=20):
     cfg = config()
     mem = Memory(HOME / "memory.db")
     analyse_interviews(mem, cfg)
+    career_and_lab(mem, cfg)
     done = 0
     for conv in mem.unsummarized(limit):
         try:

@@ -116,8 +116,12 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
   bare `Write` — bare names pre-approve paths outside the working folder (verified: a bare-`Write` build
   wrote to /tmp; the scoped one was refused outside). sqlite-vec makes an internal table named `chunks`,
   so the library's table is `library_chunks`.
+- Built 2 Jan 2027: M5 (`papers.py`, `ddp.py`, career parts of `life.py`). Metadata from Crossref, arXiv and
+  OpenAlex (no keys). Chapter drafts use only the owner's notes and cite only papers in the library; they say
+  to rewrite and follow the department's rules on AI assistance: keep that. The joining copilot reads only
+  documents the owner saves to Jarvis, never Accenture's systems.
 - Tests: `cd jarvis/pi && python3 test_memory.py && python3 test_brain.py && python3 test_timeline.py &&
-  NO_PROXY=127.0.0.1 python3 test_life.py` plus the earlier ones below.
+  NO_PROXY=127.0.0.1 python3 test_life.py && NO_PROXY=127.0.0.1 python3 test_m5.py` plus the earlier ones below.
 - Tests: `cd jarvis/pi && python3 test_memory.py && NO_PROXY=127.0.0.1 python3 test_receiver.py &&
   NO_PROXY=127.0.0.1 python3 test_ask.py && python3 test_mcp.py && NO_PROXY=127.0.0.1 python3
   test_telegram.py`; `test_transcriber.py` needs faster-whisper, sherpa-onnx, the speaker model and audio.
