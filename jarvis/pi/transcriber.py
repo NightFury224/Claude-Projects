@@ -36,8 +36,8 @@ import numpy as np
 
 from common import HOME, config, in_windows, local, now_ms
 from memory import Memory
-from voice import (SR, VoicePrint, decode, loudness, speaker_for, speech_peak, speech_regions, split_by_speaker,
-                   windows)
+from voice import (SR, VoicePrint, agc, decode, loudness, speaker_for, speech_peak, speech_regions,
+                   split_by_speaker, windows)
 
 AUDIO_EXT = {".aac", ".m4a", ".ogg", ".oga", ".opus", ".mp3", ".wav", ".amr", ".3gp", ".webm"}
 # temperature 0 only: Whisper's default retries at higher temperatures are where fluent nonsense comes from on
@@ -189,16 +189,27 @@ class Engines:
         return self.models[name]
 
     def detect(self, audio, regions):
-        """The most likely of the configured languages (Whisper small, limited to en/hi/mr: on FLEURS it
-        told Marathi from Hindi 59 times in 60). Returns (language, probability among them)."""
+        """Which of the configured languages a piece is, with Whisper small in two steps:
+        1. English, or Hindi/Marathi? English against Hindi and Marathi together (they sound alike to Whisper).
+        2. Hindi or Marathi? Marathi's probability times language_bias["mr"] (5) against Hindi's: Whisper leans to
+           Hindi when unsure. On FLEURS no Hindi sentence gives Marathi more than 0.1 of Hindi's probability, so
+           x5 moves none of them, and it would have fixed both Marathi test sentences Ved's voice sent to Hindi.
+        Returns (language, its share among our languages); self.last_raw is Whisper's own confidence in it."""
         speech = np.concatenate([audio[int(r[0] * SR):int(r[1] * SR)] for r in regions])[:30 * SR]
         _, _, all_probs = self._model(self.cfg["engines"]["en"]["model"]).detect_language(speech)
         probs = {k: p for k, p in all_probs if k in self.cfg["engines"]}
         if not probs:
             return "hi", 0.0
-        lang = max(probs, key=probs.get)
-        self.last_raw = probs[lang]        # Whisper's own confidence, before limiting to our languages
-        return lang, probs[lang] / max(1e-9, sum(probs.values()))
+        total = sum(probs.values())
+        bias = {"mr": 5.0, **(self.cfg.get("language_bias") or {})}
+        indic = {k: p for k, p in probs.items() if k != "en"}
+        if "en" in probs and (not indic or probs["en"] >= sum(indic.values())):
+            lang = "en"
+        else:
+            lang = max(indic, key=lambda k: indic[k] * float(bias.get(k, 1.0)))
+        self.last_raw = probs["en"] if lang == "en" else sum(indic.values())
+        self.last_probs = {k: round(v, 2) for k, v in probs.items()}
+        return lang, (probs[lang] if lang == "en" else sum(indic.values())) / max(1e-9, total)
 
     def _engine(self, key):
         """The configured engine for a language, falling back when its model isn't installed yet:
@@ -213,8 +224,10 @@ class Engines:
     def transcribe_lines(self, audio, regions):
         """-> [(start_s, end_s, text, language)], the language decided per piece of speech."""
         out = []
+        self.routes, self.dropped = [], 0
         for group in pieces(regions, float(self.cfg.get("language_piece_s", 28))):
             lang, _ = self.detect(audio, group)
+            self.routes.append(f"{group[0][0]:.0f}s {lang} ({getattr(self, 'last_raw', 0):.2f})")
             # Whisper unsure what language this is at all (background media, distant talk): for English,
             # keep only lines it is confident about.
             strict = getattr(self, "last_raw", 1.0) < float(self.cfg.get("language_min_confidence", 0.5))
@@ -239,7 +252,9 @@ class Engines:
                 tokens = self.resolve(engine.get("tokens") or str(Path(engine["model"]).parent / "indicconformer-tokens.txt"))
                 self.models[model] = IndicEngine(model, tokens, self.cfg["threads"])
             lines = self.models[model].transcribe(audio, regions)
-            return [(s, e, t) for s, e, t in lines if t and not hallucinated(t, None)]
+            kept = [(s, e, clean_indic(t)) for s, e, t in lines if clean_indic(t) and not hallucinated(t, None)]
+            self.dropped = getattr(self, "dropped", 0) + len(lines) - len(kept)
+            return kept
         if key != "en" and kind == "faster-whisper" and self.resolve(engine["model"]) is None:
             engine = {"model": self.cfg["engines"]["en"]["model"]}   # missing model: still transcribe
         opts = {**FIXED, **{k: v for k, v in engine.items() if k not in ("model", "tokens")}}
@@ -272,17 +287,34 @@ class Engines:
         out = []
         for seg in segments:
             text = seg.text.strip()
-            if text and not hallucinated(text, seg, strict):
+            if text and not hallucinated(text, seg, strict, float(self.cfg.get("min_logprob", -1.3))):
                 out.append((lo + seg.start, lo + seg.end, text))
+            elif text:
+                self.dropped = getattr(self, "dropped", 0) + 1
         return out
 
 
-def hallucinated(text, seg, strict=False):
+def clean_indic(text):
+    """IndicConformer sometimes starts a line with a lone vowel sign or mark (a stray "ँ"): drop those."""
+    return re.sub(r"^[\u0900-\u0903\u093A-\u094F\u0951-\u0957\u0962\u0963\s]+", "", text or "").strip()
+
+
+def compression_ratio(text):
+    """How repetitive a line is: its length over its zlib-compressed length, counted per character. Not per
+    UTF-8 byte: Devanagari takes 3 bytes a letter with the same first byte, so real Hindi/Marathi lines of
+    ~50 words scored 2.4-2.7 that way and were dropped as loops (per character: at most 1.6; loops ~5)."""
+    index = {c: i for i, c in enumerate(dict.fromkeys(text))}
+    if len(index) > 255:
+        return 1.0
+    data = bytes(index[c] for c in text)
+    return len(data) / max(1, len(zlib.compress(data)))
+
+
+def hallucinated(text, seg, strict=False, floor=-1.3):
     """Whisper's known failure modes on noise: loops, a word repeated, stock phrases from video subtitles,
     and text it wasn't confident of. strict: Whisper wasn't sure of the language either (background media,
     distant talk), so only confident lines stay."""
-    raw = text.encode()
-    if len(raw) > 40 and len(raw) / max(1, len(zlib.compress(raw))) > 2.4:
+    if len(text) > 40 and compression_ratio(text) > 2.4:
         return True
     words, run, longest = re.findall(r"[\w']+", text.lower()), 1, 1
     for a, b in zip(words, words[1:]):
@@ -293,7 +325,7 @@ def hallucinated(text, seg, strict=False):
     if len(words) >= 4 and max(words.count(w) for w in set(words)) / len(words) >= 0.6:
         return True
     no_speech, logprob = getattr(seg, "no_speech_prob", 0.0), getattr(seg, "avg_logprob", 0.0)
-    if seg is not None and logprob < -1.0:
+    if seg is not None and logprob < floor:     # -1.3: quiet pocket speech scored -1.18 on the Pi and was real
         return True
     if " ".join(words) in STOCK and (strict or no_speech > 0.2 or logprob < -0.5):
         return True
@@ -421,13 +453,16 @@ class Transcriber:
                 audio = decode(path)
                 regions = speech_regions(audio)
                 text = ""
+                lang = "-"
                 if regions:
-                    lang, segs = self.engines.transcribe(audio, regions)
+                    lang, segs = self.engines.transcribe(agc(audio), regions)
                     text = " ".join(t for _, _, t in segs)
                 if text:
-                    self.mem.add_note(text, when, source=f"memo-{source}")
+                    self.mem.add_note(text, when, source=f"memo-{source}", lang=lang)
                     route_memo(self.mem, text, when, self.cfg)
-                (done / f"{path.stem}.json").write_text(json.dumps({"text": text, "at_ms": when}))
+                (done / f"{path.stem}.json").write_text(json.dumps(
+                    {"text": text, "at_ms": when, "lang": lang, "pieces": getattr(self.engines, "routes", []),
+                     "probs": getattr(self.engines, "last_probs", {})}, ensure_ascii=False))
                 self._keep_audio(path, when)
                 log(f"memo {path.name}: {len(text)} characters")
             except Exception as e:  # noqa: BLE001
@@ -531,7 +566,8 @@ class Transcriber:
         speech_s = sum(e - s for s, e in regions)
         me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
         # With your voice print, turns are cut where the voice changes, so your words get lines of their own.
-        detailed = self.engines.transcribe_lines(audio, split_by_speaker(regions, scored, threshold) if scored else regions)
+        # Transcribed from levelled audio: a quiet stretch next to a loud one is lifted half a second at a time.
+        detailed = self.engines.transcribe_lines(agc(audio), split_by_speaker(regions, scored, threshold) if scored else regions)
         share = {}
         for s, e, _, line_lang in detailed:
             share[line_lang] = share.get(line_lang, 0) + e - s
@@ -547,16 +583,21 @@ class Transcriber:
                              "speaker": speaker, "lang": line_lang, "text": text})
         span = (start_ms + int(regions[0][0] * 1000), start_ms + int(regions[-1][1] * 1000)) if regions else (None, None)
         if not segments:
+            # Speech was heard but no line was clear enough to keep: keep the audio (for keep_audio_days) so the
+            # reason can be checked, instead of deleting it unheard.
+            dest = self._keep_audio(path, start_ms) if speech_s >= 5 else None
+            if dest is None:
+                path.unlink(missing_ok=True)
             self.mem.record_chunk(name, start_ms, dur_ms, "empty", int(speech_s * 1000), int(me_s * 1000), lang,
-                                  None, *span)
-            path.unlink(missing_ok=True)
+                                  dest, *span)
         else:
             dest = self._keep_audio(path, start_ms)
             self.mem.record_chunk(name, start_ms, dur_ms, "kept", int(speech_s * 1000), int(me_s * 1000),
                                   lang, dest, *span)
             self.mem.add_segments(name, segments)
         log(f"{path.name}: {speech_s:.0f} s speech, {me_s:.0f} s you, {lang}, {len(segments)} lines, "
-            f"{time.time() - t0:.0f} s")
+            f"{getattr(self.engines, 'dropped', 0)} unclear lines dropped, {time.time() - t0:.0f} s; "
+            f"pieces: {', '.join(getattr(self.engines, 'routes', []))}")
 
     def _delete(self, paths):
         for p in paths:

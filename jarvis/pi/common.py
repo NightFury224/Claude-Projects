@@ -48,6 +48,12 @@ DEFAULTS = {
         # "hi": {"model": "models/apex-ct2-int8", "language": "en", "per_turn": True},
     },
     "language_piece_s": 28,
+    "language_bias": {"mr": 5.0},      # Whisper leans to Hindi when unsure; FLEURS Hindi never comes near x5
+    "language_min_confidence": 0.5,    # below: Whisper isn't sure it's our languages, English lines must be confident
+    "min_logprob": -1.3,               # English lines less confident than this are dropped
+    "vad_threshold": 0.5,              # speech detector; bakeoff/vad_check.py shows what lower values find
+    "keep_silent_days": 0,             # >0: keep chunks judged silent, in ~/jarvis/silent/DAY, to listen to
+    "release_models_after_s": 900,     # Hindi/Marathi models unused this long are unloaded (~700 MB each)
     "llm": {"order": ["claude", "gemini"], "claude_model": "sonnet", "timeout_s": 180},
 }
 

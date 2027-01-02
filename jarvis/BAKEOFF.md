@@ -1,5 +1,27 @@
 # Which speech models should Jarvis use on the Pi?
 
+## First test on the owner's voice (2 January 2027)
+
+Five scripted sentences (in `bakeoff/sentences.txt`), read as voice memos and scored on the Pi with
+`bakeoff/score.py`: 11 errors per 70 words (16 per 100). Two of the three Marathi/Marathi-English sentences
+went to the Hindi engine, because Whisper leaned Hindi when unsure (Marathi at 0.3-0.8 of Hindi's
+probability). Through the Marathi engine they scored 0 and ~2 errors per 12 words instead of 2 and 5.
+A pocket test lost most of the quiet speech (-32 to -43 dBFS rms).
+
+Changes from it:
+- **Marathi bias x5** (`language_bias`): Hindi or Marathi is chosen on Marathi's probability x5 against
+  Hindi's. On FLEURS no Hindi sentence gives Marathi more than 0.1 of Hindi's probability (median 0.001),
+  so x5 moves none of the 30; Marathi stays 29/30 (30/30 from x6). English is chosen only when its
+  probability beats Hindi and Marathi together.
+- **Levelling, half a second at a time** (`voice.agc`), before the speech detector and the engines.
+  IndicConformer is very sensitive to level: 15 FLEURS sentences 20 dB quieter went from 4.0 to 36.6
+  errors per 100 in Marathi and 6.8 to 15.2 in Hindi; levelled, 3.8 and 6.1 (30 dB quieter: 4.7 and 9.5).
+  At normal level it changes nothing (Marathi 4.0 / 4.1, Hindi 6.8 / 6.2; English lecture WER 9.1 / 9.8).
+- Whisper's text over quiet speech scored -1.18 and was dropped: the floor is now -1.3 (`min_logprob`).
+- Tried and dropped: telling Hindi from Marathi by common small words: 16/30 Marathi right.
+- Not yet reproduced here: the detector missing pocket speech (synthetic muffled speech at -48 dBFS was
+  found with or without levelling). `bakeoff/vad_check.py` compares settings on a real kept chunk.
+
 ## Bake-off 2 (2 January 2027): Marathi, Hindi and English
 
 **Decision: Whisper `small` decides each piece of speech (up to 28 s) among English, Hindi and Marathi;

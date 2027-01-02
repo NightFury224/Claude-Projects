@@ -119,7 +119,8 @@ class FieldFixesTest(EnginesTest):
         self.assertTrue(H("Thank you.", seg(), strict=True))               # Whisper unsure of the language: dropped
         self.assertTrue(H("so so so so and then", seg()))                  # a word repeated
         self.assertTrue(H("yes yes no yes yes", seg()))                    # one word is most of the line
-        self.assertTrue(H("We will now discuss the quarterly figures", seg(lp=-1.2)))
+        self.assertTrue(H("We will now discuss the quarterly figures", seg(lp=-1.5)))
+        self.assertFalse(H("We will now discuss the quarterly figures", seg(lp=-1.2)))   # quiet, but real
         self.assertTrue(H("We will now discuss the quarterly figures", seg(lp=-0.8), strict=True))
         self.assertFalse(H("We will now discuss the quarterly figures", seg(lp=-0.8)))
 
@@ -134,6 +135,45 @@ class FieldFixesTest(EnginesTest):
         eng._run = lambda key, a, group, strict=False: calls.append((key, strict)) or []
         eng.transcribe_lines(audio, [(0, 10)])
         self.assertEqual(calls[-1], ("en", False))
+
+    def test_marathi_wins_when_whisper_leans_to_hindi(self):
+        audio = np.zeros(10 * SR, np.float32)
+        # Ved's Marathi test sentences on the Pi: Hindi ahead, Marathi close behind.
+        self.assertEqual(self.engines([{"hi": 0.45, "mr": 0.35, "en": 0.1}]).detect(audio, [(0, 5)])[0], "mr")
+        self.assertEqual(self.engines([{"hi": 0.50, "mr": 0.15, "en": 0.03}]).detect(audio, [(0, 5)])[0], "mr")
+        # Hindi: on FLEURS Marathi never reached 0.1 of Hindi's probability.
+        self.assertEqual(self.engines([{"hi": 0.85, "mr": 0.08, "en": 0.05}]).detect(audio, [(0, 5)])[0], "hi")
+        self.assertEqual(self.engines([{"hi": 1.0}]).detect(audio, [(0, 5)])[0], "hi")
+        # English against Hindi and Marathi together.
+        self.assertEqual(self.engines([{"en": 0.45, "hi": 0.3, "mr": 0.25}]).detect(audio, [(0, 5)])[0], "mr")
+        self.assertEqual(self.engines([{"en": 0.6, "hi": 0.3, "mr": 0.05}]).detect(audio, [(0, 5)])[0], "en")
+
+    def test_long_devanagari_lines_are_not_loops(self):
+        # 55 different words in Devanagari: a real line (UTF-8 bytes made this look like a loop before)
+        words = ["\u0915\u0932", "\u0938\u0941\u092c\u0939", "\u092e\u0941\u091d\u0947", "\u092c\u0948\u0902\u0915",
+                 "\u091c\u093e\u0928\u093e", "\u0939\u0948", "\u0909\u0938\u0915\u0947", "\u092c\u093e\u0926",
+                 "\u092e\u0948\u0902", "\u0932\u0948\u092c", "\u092e\u0947\u0902", "\u092a\u094d\u0930\u094b\u092b\u0947\u0938\u0930",
+                 "\u0938\u0947", "\u092e\u093f\u0932\u0942\u0901\u0917\u093e", "\u0906\u091c", "\u0938\u0902\u0927\u094d\u092f\u093e\u0915\u093e\u0933\u0940",
+                 "\u0918\u0930\u0940", "\u0932\u0935\u0915\u0930", "\u092f\u0947\u0923\u093e\u0930", "\u0915\u093e\u0930\u0923"]
+        line = " ".join(words[(i * 7) % len(words)] + ("\u093e" if i % 3 else "") for i in range(55))
+        self.assertLess(transcriber.compression_ratio(line), 2.4)
+        self.assertFalse(transcriber.hallucinated(line, None))
+        self.assertTrue(transcriber.hallucinated(" ".join(words[:4]) * 8, None))      # a real loop still goes
+
+    def test_stray_leading_marks_are_dropped(self):
+        self.assertEqual(transcriber.clean_indic("\u0901 \u092f\u093e\u0930"), "\u092f\u093e\u0930")
+        self.assertEqual(transcriber.clean_indic("\u092e\u0940 \u0918\u0930\u0940"), "\u092e\u0940 \u0918\u0930\u0940")
+
+    def test_quiet_sentence_next_to_a_loud_one_is_lifted(self):
+        from voice import agc
+        t = np.arange(4 * SR) / SR
+        loud = 0.5 * np.sin(2 * np.pi * 200 * t[:2 * SR])
+        quiet = 0.005 * np.sin(2 * np.pi * 200 * t[:2 * SR])
+        out = agc(np.concatenate([loud, quiet]).astype(np.float32))
+        lifted = np.sqrt(np.mean(out[int(2.75 * SR):] ** 2)) / np.sqrt(np.mean(quiet ** 2))
+        self.assertGreater(lifted, 8)                                         # ~20 dB up, though the chunk peaks high
+        self.assertLessEqual(float(np.max(np.abs(out))), 0.991)
+        self.assertAlmostEqual(float(np.max(np.abs(out[:2 * SR]))), 0.5, places=3)   # the loud sentence is untouched
 
     def test_turns_keep_speakers_apart(self):
         from voice import split_by_speaker
