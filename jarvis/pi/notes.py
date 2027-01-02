@@ -119,9 +119,24 @@ def parse_due(text, cfg):
     return None
 
 
+def analyse_interviews(mem, cfg):
+    """Interviews whose audio has been transcribed get their pains, quotes and themes pulled out."""
+    import life
+    life.ensure(mem)
+    newest = mem.db.execute("SELECT MAX(start_ms + duration_ms) FROM chunks WHERE status != 'pending'").fetchone()[0] or 0
+    for iv in mem.db.execute("SELECT id, end_ms FROM interviews WHERE result IS NULL AND end_ms IS NOT NULL").fetchall():
+        if iv["end_ms"] <= newest:
+            try:
+                if life.interview_analyse(mem, iv["id"], cfg):
+                    print(f"interview {iv['id']} analysed", file=sys.stderr)
+            except (LLMError, ValueError) as e:
+                print(f"interview {iv['id']}: {e}", file=sys.stderr)
+
+
 def run(limit=20):
     cfg = config()
     mem = Memory(HOME / "memory.db")
+    analyse_interviews(mem, cfg)
     done = 0
     for conv in mem.unsummarized(limit):
         try:

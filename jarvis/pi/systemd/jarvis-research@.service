@@ -1,0 +1,10 @@
+# Overnight work: radar (web research), build (prototype), ddp (weekly update draft).
+[Unit]
+Description=Jarvis %i
+
+[Service]
+Type=oneshot
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/research.py %i
+WorkingDirectory=%h/jarvis
+Nice=10
+TimeoutStartSec=1h

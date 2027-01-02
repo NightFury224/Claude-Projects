@@ -147,6 +147,8 @@ class Receiver(BaseHTTPRequestHandler):
         routes.update(getattr(self, "extra_get", {}))
         if url.path == "/ui":  # the dashboard page itself holds no data; every call it makes needs the token
             return self._page()
+        if url.path.startswith("/p/"):  # a prototype: its unguessable link is the key (tailnet only)
+            return self._prototype(url.path)
         if url.path not in routes:
             return self._reply(404, {"ok": False, "error": "not found"})
         if not self._authorised():
@@ -381,6 +383,30 @@ class Receiver(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _prototype(self, path):
+        import life
+        parts = path.split("/", 3)
+        if len(parts) < 4 or not re.fullmatch(r"[\w-]{16,40}", parts[2]):
+            return self._reply(404, {"ok": False, "error": "not found"})
+        mem, _ = self._memory()
+        b = life.build_by_key(life.ensure(mem), parts[2])
+        mem.close()
+        if not b or b["status"] != "ready":
+            return self._reply(404, {"ok": False, "error": "not found"})
+        folder = (self.home / "prototypes" / f"{b['id']}-{b['slug']}").resolve()
+        target = (folder / (parts[3] or "index.html")).resolve()
+        if folder not in target.parents or not target.is_file():  # nothing outside its own folder
+            return self._reply(404, {"ok": False, "error": "not found"})
+        types = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
+                 ".svg": "image/svg+xml", ".png": "image/png", ".md": "text/plain; charset=utf-8"}
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", types.get(target.suffix, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline' data:; connect-src 'none'")
         self.end_headers()
         self.wfile.write(body)
 

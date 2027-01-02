@@ -1,0 +1,10 @@
+[Unit]
+Description=Jarvis startup radar, nightly at 01:30
+
+[Timer]
+OnCalendar=*-*-* 01:30
+Persistent=false
+Unit=jarvis-research@radar.service
+
+[Install]
+WantedBy=timers.target

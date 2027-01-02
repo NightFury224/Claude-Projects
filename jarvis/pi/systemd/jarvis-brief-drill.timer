@@ -1,0 +1,10 @@
+[Unit]
+Description=Jarvis learning drill at 08:30
+
+[Timer]
+OnCalendar=*-*-* 08:30
+Persistent=false
+Unit=jarvis-brief@drill.service
+
+[Install]
+WantedBy=timers.target

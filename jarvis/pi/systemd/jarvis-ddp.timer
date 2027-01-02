@@ -1,0 +1,10 @@
+[Unit]
+Description=Jarvis DDP update draft, Fridays at 17:30
+
+[Timer]
+OnCalendar=Fri *-*-* 17:30
+Persistent=false
+Unit=jarvis-research@ddp.service
+
+[Install]
+WantedBy=timers.target

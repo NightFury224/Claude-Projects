@@ -22,6 +22,12 @@ Messages:
   /here NAME · /where PLACE · /remind at PLACE: TEXT   name where you are; last visit; reminders on arrival
   /money [YYYY-MM] · /subs  the month's spending (read-only); subscriptions found
   a document or a bare link  saved to your library
+  /lab TEXT · /ddp          DDP lab journal; draft this week's update for your guide
+  /learn · reply to a drill · /learn topics [add X]   AI & Data drills with spaced repetition
+  /radar add TOPIC · /radar · /radar now TOPIC         startup radar (overnight web research)
+  /interview start [NAME] · /interview stop · /board   customer interviews and the problem board
+  /build IDEA · /builds     prototype factory (built overnight, private tailnet link)
+  /joining [add ITEM | done N | date YYYY-MM-DD]       Accenture joining checklist
 Approvals: approve_hook.py (a Claude Code hook) drops requests in ~/jarvis/approvals/; they arrive
 here with Allow / Deny buttons, and only your taps count.
 
@@ -40,6 +46,7 @@ import urllib.request
 from pathlib import Path
 
 from common import HOME, SECRETS, config, now_ms, read_secret, stamp, write_secret
+from llm import LLMError
 from memory import Memory
 
 API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
@@ -48,7 +55,8 @@ HELP = ("I'm Jarvis. Ask me anything about what you've said or heard, and I'll a
         "/today — today's conversations\n/promises — open promises\n/forget N — delete the last N minutes\n"
         "/status — how the Pi is doing\n/who NAME — a person's page · /people · /crm\n"
         "/star — mark the last 5 minutes as important\n/ideas · /brag [text] · /howto TOPIC\n"
-        "/here NAME · /where PLACE · /remind at PLACE: TEXT\n/money · /subs\nSend a document or a link to save it")
+        "/here NAME · /where PLACE · /remind at PLACE: TEXT\n/money · /subs\nSend a document or a link to save it\n"
+        "/lab · /ddp · /learn · /radar · /interview · /board · /build · /builds · /joining")
 
 
 def log(*parts):
@@ -152,6 +160,9 @@ class Bot:
             return self.save_document(chat["id"], m["document"])
         if re.fullmatch(r"https?://\S+", text):
             return self.save_link(chat["id"], text)
+        reply_to = (m.get("reply_to_message") or {}).get("message_id")
+        if reply_to and not text.startswith("/") and self.answer_drill(chat["id"], reply_to, text):
+            return
         if not text:
             return
         cmd, _, rest = text.partition(" ")
@@ -179,6 +190,8 @@ class Bot:
             self.exam_command(chat["id"], rest.strip())
         elif cmd in ("/here", "/where", "/remind", "/money", "/subs"):
             self.timeline_command(chat["id"], cmd, rest.strip())
+        elif cmd in ("/lab", "/ddp", "/learn", "/radar", "/interview", "/board", "/build", "/builds", "/joining"):
+            threading.Thread(target=self.life_command, args=(chat["id"], cmd, rest.strip()), daemon=True).start()
         else:
             threading.Thread(target=self.answer, args=(chat["id"], text), daemon=True).start()
 
@@ -366,6 +379,105 @@ class Bot:
                 subs = timeline.subscriptions(mem)
                 return self.send(chat, "\n".join(f"• {s['payee']}: ₹{s['amount']:,.0f} every ~{s['every_days']} days"
                                                   for s in subs) or "No repeating payments found yet.")
+        finally:
+            mem.close()
+
+    def answer_drill(self, chat, message_id, text):
+        import life
+        mem = life.ensure(self.memory())
+        try:
+            row = mem.db.execute("SELECT id FROM learn_items WHERE message_id=?", (message_id,)).fetchone()
+            if not row:
+                return False
+            r = life.answer_drill(mem, row["id"], text, self.cfg)
+        finally:
+            mem.close()
+        self.send(chat, f"{'✅' if r['grade'] >= 4 else '🟡' if r['grade'] >= 3 else '❌'} {r['grade']}/5. {r['feedback']}\n\n"
+                        f"Model answer: {r['model']}\nNext review in {r['next_in_days']} day(s).")
+        return True
+
+    def life_command(self, chat, cmd, arg):
+        import brief
+        import life
+        mem = life.ensure(self.memory())
+        try:
+            if cmd == "/lab":
+                if not arg:
+                    rows = life.lab_entries(mem, now_ms() - 7 * 86_400_000)
+                    return self.send(chat, "\n".join(f"• {stamp(r['ts_ms'], self.cfg)} {r['text']}" for r in rows)
+                                     or "No lab entries this week. /lab TEXT or a voice note starting with \"lab\".")
+                life.lab_entry(mem, arg, source="telegram")
+                return self.send(chat, "Added to your lab journal.")
+            if cmd == "/ddp":
+                draft = life.ddp_weekly(mem, self.cfg)
+                return self.send(chat, f"Subject: {draft['subject']}\n\n{draft['body']}" if draft
+                                 else "No lab entries in the last 7 days to draft from.")
+            if cmd == "/learn":
+                if arg.startswith("topics"):
+                    extra = arg[6:].strip()
+                    if extra.startswith("add "):
+                        life.set_topics(mem, life.topics(mem) + [extra[4:]])
+                    return self.send(chat, "Topics:\n" + "\n".join(f"• {t}" for t in life.topics(mem)))
+                brief.drill(mem, self.cfg, out=lambda text, buttons=None: self.send(chat, text)["message_id"])
+                return
+            if cmd == "/radar":
+                topics = life.kv_get(mem, "radar_topics", [])
+                if arg.startswith("add "):
+                    life.kv_set(mem, "radar_topics", topics + [arg[4:].strip()])
+                    return self.send(chat, f"Added. I research one topic each night ({len(topics) + 1} in turn).")
+                if arg.startswith("remove "):
+                    life.kv_set(mem, "radar_topics", [t for t in topics if t.lower() != arg[7:].strip().lower()])
+                    return self.send(chat, "Removed.")
+                if arg.startswith("now "):
+                    import research
+                    self.send(chat, "Researching now; this takes a few minutes…")
+                    did = research.radar(mem, self.cfg, topic=arg[4:].strip())
+                    text = mem.db.execute("SELECT text FROM library_chunks WHERE doc_id=? ORDER BY id", (did,)).fetchall()
+                    return self.send(chat, " ".join(r[0] for r in text)[:3800])
+                return self.send(chat, "Radar topics:\n" + "\n".join(f"• {t}" for t in topics) if topics
+                                 else "No radar topics. /radar add TOPIC")
+            if cmd == "/interview":
+                if arg.startswith("start"):
+                    life.interview_start(mem, arg[5:].strip())
+                    return self.send(chat, "Interview started. Ask for consent to record first. /interview stop when done.")
+                if arg.startswith("stop"):
+                    iid = life.interview_stop(mem)
+                    return self.send(chat, "Stopped. I'll pull out pains, quotes and themes once it's transcribed."
+                                     if iid else "No interview running.")
+                return self.send(chat, "/interview start [NAME] · /interview stop · /board")
+            if cmd == "/board":
+                n, themes = life.problem_board(mem)
+                if not n:
+                    return self.send(chat, "No analysed interviews yet.")
+                out = [f"Problem board ({n} interviews):"]
+                for t in themes[:8]:
+                    quote = next((q for q in t["quotes"] if q), "")
+                    out.append(f"• {t['theme']} — {t['interviews']}/{n}" + (f': "{quote[:120]}"' if quote else ""))
+                return self.send(chat, "\n".join(out))
+            if cmd == "/build":
+                if not arg:
+                    return self.send(chat, "Describe the prototype: /build IDEA")
+                life.queue_build(mem, arg)
+                return self.send(chat, "Queued. It's built tonight; the private link arrives in your morning brief.")
+            if cmd == "/builds":
+                rows = life.builds(mem)
+                return self.send(chat, "\n".join(f"• {b['slug']}: {b['status']}" + (f" → /p/{b['key']}/index.html"
+                                                                                   if b["status"] == "ready" else "")
+                                                  for b in rows[:10]) or "No prototypes yet. /build IDEA")
+            if cmd == "/joining":
+                if arg.startswith("add "):
+                    life.joining_add(mem, arg[4:])
+                elif arg.startswith("done ") and arg[5:].strip().isdigit():
+                    life.joining_done(mem, int(arg[5:]))
+                elif arg.startswith("date ") and re.fullmatch(r"\d{4}-\d{2}-\d{2}", arg[5:].strip()):
+                    life.kv_set(mem, "joining_date", arg[5:].strip())
+                j = life.joining_list(mem, self.cfg)
+                head = f"Joining Accenture on {j['date']} ({j['days_left']} days)." if j["date"] else \
+                    "Set the joining date: /joining date YYYY-MM-DD"
+                items = [f"{'✓' if i['done'] else '○'} {i['id']}. {i['item']}" for i in j["items"]]
+                return self.send(chat, "\n".join([head] + items + ["/joining add ITEM · /joining done N"]))
+        except LLMError as e:
+            self.send(chat, f"The model didn't answer: {e}")
         finally:
             mem.close()
 

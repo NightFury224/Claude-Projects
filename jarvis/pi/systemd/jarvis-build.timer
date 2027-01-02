@@ -1,0 +1,10 @@
+[Unit]
+Description=Jarvis prototype factory, nightly at 04:00
+
+[Timer]
+OnCalendar=*-*-* 04:00
+Persistent=false
+Unit=jarvis-research@build.service
+
+[Install]
+WantedBy=timers.target

@@ -18,15 +18,16 @@ from memory import Memory
 
 
 def send(text, buttons=None):
+    """Send to you on Telegram; returns the message id (None when printed instead)."""
     token, owner = read_secret("telegram_token"), read_secret("telegram_owner")
     if not (token and owner):
-        print(text + (f"\n  [{' | '.join(buttons)}]" if buttons else ""))
-        return
+        print(text + (f"\n  [{' | '.join(b[0] for b in buttons)}]" if buttons else ""))
+        return None
     from telegram_bot import Telegram
     extra = {}
     if buttons:
         extra["reply_markup"] = {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]}
-    Telegram(token).call("sendMessage", chat_id=int(owner), text=text[:4000], **extra)
+    return Telegram(token).call("sendMessage", chat_id=int(owner), text=text[:4000], **extra).get("message_id")
 
 
 def morning(mem, cfg, out=send):
@@ -86,11 +87,21 @@ def weekly(mem, cfg, out=send):
     out("\n".join(lines))
 
 
+def drill(mem, cfg, out=send):
+    """Today's learning drill: reply to the message with your answer to have it graded."""
+    import life
+    item = life.next_drill(life.ensure(mem), cfg)
+    mid = out(f"📚 {item['topic']}\n\n{item['question']}\n\nReply to this message with your answer.")
+    with mem.db:
+        mem.db.execute("UPDATE learn_items SET asked_ms=?, message_id=? WHERE id=?", (brain.now(), mid, item["id"]))
+    return item
+
+
 def main(argv):
     cfg = config()
     mem = brain.ensure(Memory(HOME / "memory.db"))
     try:
-        {"morning": morning, "evening": evening, "weekly": weekly}[argv[0] if argv else "morning"](mem, cfg)
+        {"morning": morning, "evening": evening, "weekly": weekly, "drill": drill}[argv[0] if argv else "morning"](mem, cfg)
     finally:
         mem.close()
 
