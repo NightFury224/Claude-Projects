@@ -115,6 +115,10 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
   `research.py`). Keep: the **vault never reaches a model** (no prompt, MCP tool or Telegram path reads it);
   OTP SMS are refused on the phone and on the Pi; Health Connect uses the framework API (Android 14+) so the
   app stays library-free; OwnTracks authenticates with Basic auth, password = token.
+- Play Protect's fraud protection (India) blocks sideloaded apps declaring READ_SMS, RECEIVE_SMS, a
+  notification listener or accessibility: it blocked Jarvis.apk on the owner's Realme GT 7T (2 Jan 2027).
+  So the app has two flavors: `standard` (Jarvis.apk, none of those; bank SMS come in via Share) and `sms`
+  (Jarvis-with-SMS.apk, READ_SMS, for adb installs). Never add those permissions to the standard flavor.
 - Headless Claude Code with file tools: use **`Write(*)`/`Edit(*)`/`Read(*)`** in `--allowedTools`, never
   bare `Write` — bare names pre-approve paths outside the working folder (verified: a bare-`Write` build
   wrote to /tmp; the scoped one was refused outside). sqlite-vec makes an internal table named `chunks`,

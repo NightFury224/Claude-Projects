@@ -101,6 +101,9 @@ supply very likely also gets the NVMe HAT detected, which solves storage.
 
 On the phone, open **github.com/NightFury224/Claude-Projects → Releases → "Jarvis (latest build)"** and
 install **Jarvis.apk** (allow installing unknown apps; choose *Install anyway* if Play Protect warns).
+Don't install **Jarvis-with-SMS.apk** from the phone: Play Protect's fraud protection in India blocks
+sideloaded apps that read SMS. It's the same app plus automatic bank SMS reading, for installing from a
+computer (`adb install -r Jarvis-with-SMS.apk` with USB debugging on).
 
 In the app:
 1. **Pi** section: the address is `http://pi5.tail6fb6c6.ts.net:8770` (already filled in). Paste the
@@ -138,8 +141,10 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
   Location → Timeline → Export), copy the file to the Pi, and run
   `~/jarvis/venv/bin/python ~/jarvis/timeline.py import Timeline.json`.
 - **Health**: app → Life timeline → Allow health data (Android 14+), turn the switch on, Save.
-- **Money**: app → Allow bank SMS, turn Money memory on, Save. Only bank-style senders with an amount and a
-  debit or credit leave the phone; OTP messages never do. `/money`, `/subs`, or the dashboard's Money tab.
+- **Money**: in Messages, long-press a bank SMS → Share → Jarvis: it goes into the ledger (anything that
+  looks like an OTP is refused, and the same message shared twice counts once). With the SMS version
+  installed from a computer: app → Allow bank SMS, turn Money memory on, Save, and bank-style senders are read
+  automatically. `/money`, `/subs`, or the dashboard's Money tab.
 - **Library**: Share → Jarvis from any app (links, PDFs, images, documents), or send a file or link to the
   Telegram bot. Answers cite the page.
 - **Laptop**: `laptop_events` accepts `POST /laptop {"events": [{"ts_ms", "app", "window", "text"}]}`; a
