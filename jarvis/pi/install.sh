@@ -119,6 +119,39 @@ done
 "$DEST/venv/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("small", device="cpu", compute_type="int8")' \
   2>&1 | grep -v -i warn || true
 
+# Desk voice (M7): only with a USB speakerphone. Turn on with: JARVIS_DESK=1 ./install.sh (remembered after).
+DESK_KWS="sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+DESK_KWS_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$DESK_KWS.tar.bz2"
+DESK_KWS_SHA="f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
+DESK_VAD_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+DESK_VAD_SHA="9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+PIPER_URL="https://huggingface.co/rhasspy/piper-voices/resolve/8d2c956a41f53fda9e69322732b123196795ab29"
+if [ "${JARVIS_DESK:-0}" = 1 ] || [ -e "$DEST/desk.on" ]; then
+  say "     Desk voice: wake word, voice detection and two voices (~150 MB, once)"
+  touch "$DEST/desk.on"
+  command -v arecord >/dev/null || echo "NOTE: arecord/aplay missing; install them once with: sudo apt install alsa-utils"
+  "$DEST/venv/bin/pip" install -q "piper-tts==1.9.3"
+  D="$DEST/models/desk"; mkdir -p "$D/voices"
+  if [ ! -s "$D/silero_vad.onnx" ]; then
+    fetch "$DESK_VAD_URL" "$D/silero_vad.onnx"
+    echo "$DESK_VAD_SHA  $D/silero_vad.onnx" | sha256sum -c --status || { rm -f "$D/silero_vad.onnx"; echo "VAD damaged; run again."; exit 1; }
+  fi
+  if [ ! -d "$D/$DESK_KWS" ]; then
+    fetch "$DESK_KWS_URL" "$D/kws.tar.bz2"
+    echo "$DESK_KWS_SHA  $D/kws.tar.bz2" | sha256sum -c --status || { rm -f "$D/kws.tar.bz2"; echo "Wake-word model damaged; run again."; exit 1; }
+    tar -xjf "$D/kws.tar.bz2" -C "$D" && rm -f "$D/kws.tar.bz2"
+  fi
+  for v in en/en_US/lessac/medium/en_US-lessac-medium:5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f \
+           hi/hi_IN/pratham/medium/hi_IN-pratham-medium:169964b0871667f6793416d4b35e97357a68ba1ad01df8580c28048989ee7693; do
+    path="${v%%:*}"; want="${v##*:}"; name="$(basename "$path")"
+    if [ ! -s "$D/voices/$name.onnx" ] || ! echo "$want  $D/voices/$name.onnx" | sha256sum -c --status; then
+      fetch "$PIPER_URL/$path.onnx" "$D/voices/$name.onnx"
+      echo "$want  $D/voices/$name.onnx" | sha256sum -c --status || { rm -f "$D/voices/$name.onnx"; echo "$name damaged; run again."; exit 1; }
+    fi
+    [ -s "$D/voices/$name.onnx.json" ] || fetch "$PIPER_URL/$path.onnx.json" "$D/voices/$name.onnx.json"
+  done
+fi
+
 say "4/5  Services (systemd user units)"
 systemctl --user daemon-reload
 systemctl --user enable --now jarvis-server.service jarvis-transcriber.service jarvis-notes.timer \
@@ -127,6 +160,10 @@ systemctl --user enable --now jarvis-server.service jarvis-transcriber.service j
   jarvis-hands.timer
 systemctl --user restart jarvis-server.service jarvis-transcriber.service
 (cd "$DEST" && "$DEST/venv/bin/python" embed.py backfill) || true   # index what's already stored
+if [ -e "$DEST/desk.on" ]; then
+  systemctl --user enable --now jarvis-desk.service
+  systemctl --user restart jarvis-desk.service
+fi
 if [ -s "$HOME/.config/jarvis/telegram_token" ]; then
   systemctl --user enable --now jarvis-telegram.service
   systemctl --user restart jarvis-telegram.service

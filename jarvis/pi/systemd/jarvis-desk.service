@@ -1,0 +1,13 @@
+# Desk voice: "Hey Jarvis" on a USB speakerphone. Installed always, started only after JARVIS_DESK=1 ./install.sh.
+[Unit]
+Description=Jarvis desk voice
+
+[Service]
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/desk.py
+WorkingDirectory=%h/jarvis
+Restart=on-failure
+RestartSec=15
+Nice=5
+
+[Install]
+WantedBy=default.target
