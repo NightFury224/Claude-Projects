@@ -684,8 +684,9 @@ def main(argv):
         audio = decode(argv[1])
         regions = speech_regions(audio)
         scored = t.voice.label_windows(audio, regions) if t.voice and t.voice.me is not None else []
-        lang, lines = t.engines.transcribe(audio, regions) if regions else ("-", [])
-        print(f"{sum(e - s for s, e in regions):.0f} s of speech, language {lang}")
+        lang, lines = t.engines.transcribe(agc(audio), regions) if regions else ("-", [])
+        print(f"{sum(e - s for s, e in regions):.0f} s of speech, language {lang}; pieces: "
+              f"{', '.join(getattr(t.engines, 'routes', []))}; {getattr(t.engines, 'dropped', 0)} unclear lines dropped")
         for s, e, text in lines:
             who = speaker_for(s, e, scored, t.cfg["me_threshold"]) if scored else "?"
             print(f"[{s:6.1f}-{e:6.1f}] {who:5} {text}")
