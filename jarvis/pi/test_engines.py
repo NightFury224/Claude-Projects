@@ -271,5 +271,91 @@ class FieldFixesTest(EnginesTest):
         self.assertEqual(len(eng.transcribe_lines(audio, [(0, 9)])), 2)               # sure: both kept
 
 
+class LabelsAndLinesTest(EnginesTest):
+    """Third run on the Pi (2 Jan 2027): the owner's lines marked "other"; old lines kept their mistakes."""
+
+    def test_a_near_miss_next_to_you_is_you(self):
+        from voice import marks, speaker_for
+        scored = [(179.9, 181.9, 0.52), (181.9, 183.9, 0.38), (183.9, 185.9, -0.01)]     # the Pi's quiet sentence 1
+        self.assertEqual([m[2] for m in marks(scored, 0.4)], ["me", "me", "other"])
+        self.assertEqual(speaker_for(179.9, 184.9, scored, 0.4), "me")
+        self.assertEqual([m[2] for m in marks([(0, 2, 0.38), (2, 4, 0.1)], 0.4)], ["other", "other"])  # alone: no
+        self.assertEqual([m[2] for m in marks([(0, 2, 0.6), (2, 4, 0.30)], 0.4)], ["me", "other"])     # too far under
+        self.assertEqual([m[2] for m in marks([(0, 2, 0.6), (5, 7, 0.38)], 0.4)], ["me", "other"])     # not touching
+
+    def test_english_lines_cut_at_long_gaps_and_speaker_changes(self):
+        W = lambda s, e, w: type("W", (), {"start": s, "end": e, "word": w})
+        seg = type("S", (), {"start": 0.0, "end": 20.0, "text": " a b c d", "words": [
+            W(0.0, 1.0, " a"), W(1.1, 2.0, " b"), W(9.6, 10.5, " c"), W(10.6, 11.5, " d")]})
+        self.assertEqual(transcriber.split_line(seg, 132.0, [(132.0, 152.0)]),
+                         [(132.0, 134.0, "a b"), (141.6, 143.5, "c d")])              # 7.6 s silence: two lines
+        seg = type("S", (), {"start": 0.0, "end": 4.0, "text": " a b c", "words": [
+            W(0.0, 1.0, " a"), W(1.1, 2.0, " b"), W(2.1, 3.0, " c")]})
+        self.assertEqual(transcriber.split_line(seg, 0.0, [(0.0, 2.0, "other"), (2.0, 4.0, "me")]),
+                         [(0.0, 2.0, "a b"), (2.1, 3.0, "c")])                       # the voice changes
+        plain = type("S", (), {"start": 1.0, "end": 2.0, "text": " x "})
+        self.assertEqual(transcriber.split_line(plain, 10.0, [(10, 12)]), [(11.0, 12.0, "x")])
+
+    def test_running_service_picks_up_a_new_voice_print(self):
+        t = transcriber.Transcriber(self.cfg, self.home)
+        loaded = []
+        t.voice = type("V", (), {"me": None, "load": lambda self, p: loaded.append(p)})()
+        np.save(t.voiceprint_path, np.ones(4))
+        t._reload_voiceprint()
+        self.assertEqual(loaded, [])                       # the print it started with
+        import os
+        os.utime(t.voiceprint_path, (1, 1))
+        t._reload_voiceprint()
+        self.assertEqual(loaded, [t.voiceprint_path])
+        t.mem.close()
+
+    def test_retranscribe_replaces_a_chunks_lines_and_keeps_its_conversation(self):
+        import memory
+        mem = memory.Memory(self.home / "memory.db", me_min_ms=0)
+        from common import local
+        audio_file = self.home / "audio" / local(1798900000000, self.cfg).strftime("%Y-%m-%d") / "1798900000000_30000.aac"
+        audio_file.parent.mkdir(parents=True)
+        audio_file.write_bytes(b"x")
+        mem.record_chunk("1798900000000_30000", 1798900000000, 30000, "kept", 8000, 0, "hi", audio_file, None, None)
+        mem.add_segments("1798900000000_30000", [{"start_ms": 1798900001000, "end_ms": 1798900003000, "speaker": "?",
+                                                  "text": "old"}])
+        conv = mem.db.execute("SELECT id FROM conversations").fetchone()[0]
+        mem.db.execute("UPDATE conversations SET summarized_ms=1")
+        mem.db.commit()
+        mem.close()
+        t = transcriber.Transcriber(self.cfg, self.home)
+        t.voice = None
+        saved = transcriber.decode, transcriber.speech_regions
+        transcriber.decode = lambda p: np.zeros(30 * SR, np.float32)
+        transcriber.speech_regions = lambda a, **k: [(1, 3), (5, 9)]
+        t.engines.transcribe_lines = lambda a, r: [(1, 3, "new one", "hi"), (5, 9, "new two", "hi")]
+        try:
+            self.assertEqual(t.retranscribe(), (1, 1, 2))
+        finally:
+            transcriber.decode, transcriber.speech_regions = saved
+        rows = t.mem.db.execute("SELECT conversation_id, text FROM segments ORDER BY start_ms").fetchall()
+        self.assertEqual([r[1] for r in rows], ["new one", "new two"])
+        self.assertEqual({r[0] for r in rows}, {conv})                                   # same conversation
+        self.assertIsNone(t.mem.db.execute("SELECT summarized_ms FROM conversations").fetchone()[0])  # notes redone
+        self.assertTrue(audio_file.exists())                                             # audio stays where it was
+        self.assertEqual(t.mem.db.execute("SELECT audio_path FROM chunks").fetchone()[0], str(audio_file))
+        t.mem.close()
+
+    def test_forget_and_replace_mark_vectors_stale(self):
+        import memory
+        mem = memory.Memory(self.home / "memory.db", me_min_ms=0)
+        mem.db.execute("CREATE TABLE IF NOT EXISTS vec_done(kind TEXT, item_id INTEGER, PRIMARY KEY(kind, item_id))")
+        ids = mem.add_segments("c1", [{"start_ms": 1000, "end_ms": 2000, "speaker": "me", "text": "private"},
+                                      {"start_ms": 900_000, "end_ms": 901_000, "speaker": "me", "text": "later"}])
+        mem.db.executemany("INSERT INTO vec_done VALUES ('segments', ?)", [(i,) for i in ids])
+        mem.db.commit()
+        mem.forget(0, 5000)
+        self.assertEqual([r[0] for r in mem.db.execute("SELECT item_id FROM vec_done")], [ids[1]])
+        self.assertEqual([tuple(r) for r in mem.db.execute("SELECT kind, item_id FROM vec_stale")], [("segments", ids[0])])
+        mem.drop_chunk_lines("c1")
+        self.assertEqual(mem.db.execute("SELECT COUNT(*) FROM vec_done").fetchone()[0], 0)
+        mem.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -261,7 +261,10 @@ Voice notes that start with **brag**, **idea** or **lab** are filed there automa
   "other": learn the print again from several recordings of you (`transcriber.py enrol A.aac B.aac ...`,
   e.g. voice memos in each language; every kept line is then marked again), check where your voice scores
   with `transcriber.py calibrate --me A.aac B.aac`, and after changing `me_threshold` run
-  `transcriber.py relabel --all`.
+  `transcriber.py relabel --all`. The running service picks up a new voice print by itself.
+- **Better code, old lines:** `transcriber.py retranscribe [YYYY-MM-DD ...]` transcribes kept chunks (those
+  whose audio is still on the Pi) again and replaces their lines; conversations stay and their notes are
+  rewritten. Stop `jarvis-transcriber` first, so the models aren't loaded twice.
 - Audio is AAC, 16 kHz mono, 32 kbps: a clean format for speech recognition, unlike a 24 kbps MP3.
 
 ## Files

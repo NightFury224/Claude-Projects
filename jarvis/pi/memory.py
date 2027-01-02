@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS vec_stale(kind TEXT, item_id INTEGER);
 CREATE TABLE IF NOT EXISTS chunks(
   name TEXT PRIMARY KEY, start_ms INTEGER, duration_ms INTEGER, status TEXT,
   speech_ms INTEGER DEFAULT 0, me_ms INTEGER DEFAULT 0, lang TEXT, audio_path TEXT, processed_ms INTEGER,
@@ -194,19 +195,54 @@ class Memory:
         return [r["audio_path"] for r in rows]
 
     def forget(self, from_ms, to_ms):
-        """Delete everything recorded between two times: transcripts, notes, facts, audio."""
+        """Delete everything recorded between two times: transcripts, notes, facts, audio, and their vectors in
+        the search-by-meaning index."""
         chunks = {r["chunk"] for r in self.db.execute(
             "SELECT DISTINCT chunk FROM segments WHERE start_ms < ? AND end_ms >= ?", (to_ms, from_ms))}
         chunks |= {r["name"] for r in self.db.execute(
             "SELECT name FROM chunks WHERE start_ms < ? AND start_ms + duration_ms >= ?", (to_ms, from_ms))}
         with self.db:
+            seg_ids = [r[0] for r in self.db.execute("SELECT id FROM segments WHERE start_ms < ? AND end_ms >= ?",
+                                                     (to_ms, from_ms))]
             n = self.db.execute("DELETE FROM segments WHERE start_ms < ? AND end_ms >= ?",
                                 (to_ms, from_ms)).rowcount
             self.db.execute("DELETE FROM conversations WHERE id NOT IN "
                             "(SELECT DISTINCT conversation_id FROM segments WHERE conversation_id IS NOT NULL)")
+            fact_ids = [r[0] for r in self.db.execute(
+                "SELECT id FROM facts WHERE conversation_id IS NOT NULL AND conversation_id NOT IN "
+                "(SELECT id FROM conversations)")]
             self.db.execute("DELETE FROM facts WHERE conversation_id IS NOT NULL AND conversation_id NOT IN "
                             "(SELECT id FROM conversations)")
+            self._stale_vectors("segments", seg_ids)
+            self._stale_vectors("facts", fact_ids)
         return n, self._release_audio(chunks, "forgotten")
+
+    def _stale_vectors(self, kind, ids):
+        """Vectors of deleted items: marked for removal (brain.ensure deletes them; the vector extension isn't
+        loaded here) and no longer counted as indexed, so a reused id gets a fresh vector."""
+        if not ids or not self.db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_done'").fetchone():
+            return
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            marks = ",".join("?" * len(part))
+            self.db.execute(f"DELETE FROM vec_done WHERE kind=? AND item_id IN ({marks})", (kind, *part))
+            self.db.executemany("INSERT INTO vec_stale VALUES (?, ?)", [(kind, x) for x in part])
+
+    def drop_chunk_lines(self, chunk):
+        """A chunk's lines removed (to be transcribed again); its conversations stay. Returns how many."""
+        with self.db:
+            ids = [r[0] for r in self.db.execute("SELECT id FROM segments WHERE chunk=?", (chunk,))]
+            self.db.execute("DELETE FROM segments WHERE chunk=?", (chunk,))
+            self._stale_vectors("segments", ids)
+        return len(ids)
+
+    def drop_empty_conversations(self):
+        """Conversations left with no lines and no facts (after transcribing again) are removed."""
+        with self.db:
+            return self.db.execute(
+                "DELETE FROM conversations WHERE id NOT IN (SELECT DISTINCT conversation_id FROM segments WHERE "
+                "conversation_id IS NOT NULL) AND id NOT IN (SELECT DISTINCT conversation_id FROM facts WHERE "
+                "conversation_id IS NOT NULL)").rowcount
 
     # ------------------------------------------------------------------ facts
     def add_fact(self, subject, statement, kind="fact", valid_from_ms=None, conversation_id=None,

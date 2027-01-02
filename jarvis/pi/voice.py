@@ -174,12 +174,32 @@ class VoicePrint:
         return [(s, e, self.score(audio[int(s * SR):int(e * SR)])) for s, e in windows(regions)]
 
 
+MARGIN = 0.08   # a window this close under the threshold, next to one clearly you, is you too
+
+
+def marks(scored, threshold, margin=MARGIN):
+    """[(start, end, "me"|"other")] for scored windows, with hysteresis: a near miss (within `margin` under the
+    threshold) touching a window that is clearly you counts as you. On the Pi one window at 0.38 next to 0.52
+    turned the owner's own quiet sentence into "other"; others' windows there scored below 0.34."""
+    out = [[s, e, "me" if sc >= threshold else "other", sc] for s, e, sc in scored]
+    changed = True
+    while changed:
+        changed = False
+        for i, w in enumerate(out):
+            if w[2] == "other" and w[3] >= threshold - margin:
+                near = [out[j] for j in (i - 1, i + 1) if 0 <= j < len(out)]
+                if any(n[2] == "me" and (abs(n[0] - w[1]) <= 0.3 or abs(w[0] - n[1]) <= 0.3) for n in near):
+                    w[2], changed = "me", True
+    return [(s, e, label) for s, e, label, _ in out]
+
+
 def split_by_speaker(regions, scored, threshold):
     """Speech regions cut where the voice changes between you and someone else, as (start, end, "me"|"other"),
     so a line never spans both (engines that write one line per turn would otherwise mix you into others)."""
     out = []
+    marked = marks(scored, threshold)
     for start, end in regions:
-        inside = [(s, e, "me" if sc >= threshold else "other") for s, e, sc in scored if s >= start - 1e-6 and e <= end + 1e-6]
+        inside = [(s, e, label) for s, e, label in marked if s >= start - 1e-6 and e <= end + 1e-6]
         if not inside:
             out.append((start, end, out[-1][2] if out else "other"))
             continue
@@ -195,10 +215,10 @@ def split_by_speaker(regions, scored, threshold):
 def speaker_for(seg_start, seg_end, scored, threshold):
     """'me' if most of a transcript line's speech is in windows that match you, else 'other'."""
     me = other = 0.0
-    for s, e, score in scored:
+    for s, e, label in marks(scored, threshold):
         overlap = min(seg_end, e) - max(seg_start, s)
         if overlap > 0:
-            if score >= threshold:
+            if label == "me":
                 me += overlap
             else:
                 other += overlap

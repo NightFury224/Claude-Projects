@@ -60,6 +60,7 @@ def ensure(mem):
         for kind in VEC_KINDS:
             mem.db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_{kind} USING vec0(embedding float[384])")
         mem.vec = True
+        drop_stale(mem)
     except Exception:  # noqa: BLE001 - no sqlite-vec / no extension loading: words-only search
         pass
     mem._brain = True
@@ -85,9 +86,25 @@ def index(mem, emb, kind, items):
     return len(items)
 
 
+def drop_stale(mem):
+    """Vectors of forgotten or replaced lines and facts (memory.Memory marks them in vec_stale) deleted."""
+    if not getattr(mem, "vec", False) or not mem.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='vec_stale'").fetchone():
+        return 0
+    stale = mem.db.execute("SELECT kind, item_id FROM vec_stale").fetchall()
+    if stale:
+        with mem.db:
+            for kind, item_id in stale:
+                if kind in VEC_KINDS:
+                    mem.db.execute(f"DELETE FROM vec_{kind} WHERE rowid=?", (item_id,))
+            mem.db.execute("DELETE FROM vec_stale")
+    return len(stale)
+
+
 def index_missing(mem, emb, batch=256):
     """Embed whatever has no vector yet (after an install, or if the model was missing for a while)."""
     ensure(mem)
+    drop_stale(mem)
     sources = {"segments": "SELECT id, text FROM segments", "facts": "SELECT id, subject || ': ' || statement FROM facts",
                "reflections": "SELECT id, text FROM reflections"}
     if mem.db.execute("SELECT name FROM sqlite_master WHERE name='library_chunks'").fetchone():

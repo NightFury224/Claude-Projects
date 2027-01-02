@@ -53,8 +53,9 @@ DEFAULTS = {
     "min_logprob": -1.3,               # English lines less confident than this are dropped
     "vad_threshold": 0.2,              # speech detector on the recording (Silero's default: 0.5); voice.speech_regions
     "vad_level_threshold": 0.5,        # ... and on the levelled recording; speech either finds is kept (0: off)
-    "keep_empty_audio_days": 1,
-    "indic_min_words_unsure": 4,       # Hindi/Marathi lines in pieces Whisper couldn't place need this many words        # audio of chunks with speech but no clear line, kept this long to check why
+    "keep_empty_audio_days": 1,        # audio of chunks with speech but no clear line, kept this long to check why
+    "indic_min_words_unsure": 4,       # Hindi/Marathi lines in pieces Whisper couldn't place need this many words
+    "line_gap_s": 1.5,                 # an English line is cut where its words are further apart than this
     "keep_silent_days": 0,             # >0: keep chunks judged silent, in ~/jarvis/silent/DAY, to listen to
     "release_models_after_s": 900,     # Hindi/Marathi models unused this long are unloaded (~700 MB each)
     "llm": {"order": ["claude", "gemini"], "claude_model": "sonnet", "timeout_s": 180},

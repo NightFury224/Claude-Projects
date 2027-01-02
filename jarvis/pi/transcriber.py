@@ -300,15 +300,45 @@ class Engines:
                     out.append((s, e, text))
             return out
         lo, hi = regions[0][0], regions[-1][1]      # this piece only; times back on the chunk's clock
+        opts.setdefault("word_timestamps", True)     # ~5% slower; lets a line be cut where it should be
         segments, _ = self._model(engine["model"]).transcribe(audio[int(lo * SR):int(hi * SR)], **opts)
         out = []
         for seg in segments:
             text = seg.text.strip()
             if text and not hallucinated(text, seg, strict, float(self.cfg.get("min_logprob", -1.3))):
-                out.append((lo + seg.start, lo + seg.end, text))
+                out += split_line(seg, lo, regions, float(self.cfg.get("line_gap_s", 1.5)))
             elif text:
                 self.dropped = getattr(self, "dropped", 0) + 1
         return out
+
+
+def split_line(seg, offset, regions, gap_s=1.5):
+    """One Whisper segment as one or more lines [(start, end, text)] on the chunk's clock: cut where words are
+    more than gap_s apart, or where the speaker label of the region under them changes (regions given as
+    (start, end, "me"|"other")). On the Pi one line ran 132-151 s over a 7.6 s silence, and the sound before
+    the gap outvoted the owner's clear sentence after it."""
+    words = [w for w in (getattr(seg, "words", None) or []) if w.word.strip()]
+    if not words:
+        return [(offset + seg.start, offset + seg.end, seg.text.strip())]
+    labelled = [r for r in regions if len(r) > 2]
+
+    def label(t):
+        for r in labelled:
+            if r[0] - 0.2 <= t <= r[1] + 0.2:
+                return r[2]
+        return None
+
+    lines, cur, cur_label = [], [words[0]], label(offset + (words[0].start + words[0].end) / 2)
+    for w in words[1:]:
+        lab = label(offset + (w.start + w.end) / 2)
+        if w.start - cur[-1].end > gap_s or (lab and cur_label and lab != cur_label):
+            lines.append(cur)
+            cur, cur_label = [w], lab or cur_label
+        else:
+            cur.append(w)
+            cur_label = cur_label or lab
+    lines.append(cur)
+    return [(offset + ws[0].start, offset + ws[-1].end, "".join(w.word for w in ws).strip()) for ws in lines]
 
 
 def clean_indic(text):
@@ -430,6 +460,29 @@ class Transcriber:
         except Exception as e:  # noqa: BLE001
             log("relabel failed:", e)
         return seconds
+
+    def retranscribe(self, days=()):
+        """Kept chunks (audio still on the Pi, keep_audio_days) transcribed again with the current code, their lines
+        replaced. Conversations stay, and their notes are written again (adding lines marks them unsummarised).
+        days: "YYYY-MM-DD" local dates; empty: every kept chunk. Stop the service first (it would load a second
+        copy of the models). Returns (chunks, lines before, lines after)."""
+        rows = self.mem.db.execute("SELECT name, start_ms, duration_ms, audio_path FROM chunks "
+                                   "WHERE status='kept' AND audio_path IS NOT NULL ORDER BY start_ms").fetchall()
+        done = before = after = 0
+        for name, start_ms, dur_ms, audio_path in rows:
+            if days and local(start_ms, self.cfg).strftime("%Y-%m-%d") not in days:
+                continue
+            path = Path(audio_path)
+            if not path.exists():
+                continue
+            before += self.mem.drop_chunk_lines(name)
+            self._transcribe(path, start_ms, dur_ms)
+            after += self.mem.db.execute("SELECT COUNT(*) FROM segments WHERE chunk=?", (name,)).fetchone()[0]
+            done += 1
+        self.mem.drop_empty_conversations()
+        self._delete(self.mem.finalize(now_ms() - 20 * 60_000))
+        log(f"transcribed {done} kept chunks again: {before} lines before, {after} now")
+        return done, before, after
 
     def relabel(self, every_line=False):
         """Lines marked "?" (transcribed before your voice print existed) get "me" or "other" from their chunk's
@@ -672,8 +725,21 @@ class Transcriber:
                        if p.suffix == ".aac" and not p.name.startswith(".")),
                       key=lambda p: parse_chunk_name(p) or (0, 0))
 
+    def _reload_voiceprint(self):
+        """A voice print learned by the command line (transcriber.py enrol) reaches the running service."""
+        try:
+            mtime = self.voiceprint_path.stat().st_mtime
+        except OSError:
+            return
+        if self.voice and mtime != getattr(self, "_print_mtime", None):
+            if getattr(self, "_print_mtime", None) is not None:
+                self.voice.load(self.voiceprint_path)
+                log("voice print reloaded")
+            self._print_mtime = mtime
+
     def step(self):
         """One unit of work. Returns True if there was something to do."""
+        self._reload_voiceprint()
         self._enrol_waiting()
         if self.voice is None or self.voice.me is None:
             if self.cfg["require_voiceprint"]:
@@ -714,6 +780,9 @@ class Transcriber:
 def main(argv):
     if len(argv) >= 2 and argv[0] == "enrol":
         Transcriber().enrol(*argv[1:])
+    elif argv and argv[0] == "retranscribe":
+        done, before, after = Transcriber().retranscribe(tuple(argv[1:]))
+        print(f"{done} chunks transcribed again: {before} lines before, {after} now")
     elif argv and argv[0] == "relabel":
         print(f"{Transcriber().relabel(every_line='--all' in argv)} lines re-marked")
     elif len(argv) >= 2 and argv[0] == "try":
