@@ -129,8 +129,9 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
   services). Preferences → Connection: Mode **HTTP**, URL `http://pi5.tail6fb6c6.ts.net:8770/owntracks`,
   Identification: any username, **password = the Pi's token**. Then `/here Thermal lab` names where you are,
   `/remind at Thermal lab: collect the sample` fires when you next arrive, `/where Thermal lab` says when
-  you were last there. To bring in your past: `python3 -c "import json, timeline, memory; ..."` — or ask the
-  Pi chat to run `timeline.import_google_timeline` on your Google Maps Timeline export.
+  you were last there. To bring in your past: export your Google Maps Timeline on the phone (Settings →
+  Location → Timeline → Export), copy the file to the Pi, and run
+  `~/jarvis/venv/bin/python ~/jarvis/timeline.py import Timeline.json`.
 - **Health**: app → Life timeline → Allow health data (Android 14+), turn the switch on, Save.
 - **Money**: app → Allow bank SMS, turn Money memory on, Save. Only bank-style senders with an amount and a
   debit or credit leave the phone; OTP messages never do. `/money`, `/subs`, or the dashboard's Money tab.

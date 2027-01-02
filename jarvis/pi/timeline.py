@@ -520,3 +520,15 @@ def day_lines(mem, lo, hi, cfg=None):
     items = [i for i in day_items(mem, lo, hi, cfg) if i["type"] in ("visit", "health", "payment", "document")]
     from common import stamp
     return [f"[{i['type']}] {stamp(i['start_ms'], cfg)[-5:]} {i['title']} {i['detail']}".strip() for i in items][:60]
+
+
+if __name__ == "__main__":
+    import sys
+    from common import HOME
+    from memory import Memory
+    if len(sys.argv) == 3 and sys.argv[1] == "import":
+        mem = Memory(HOME / "memory.db")
+        n = import_google_timeline(mem, json.loads(open(sys.argv[2], encoding="utf-8").read()))
+        print(f"imported {n} points; {len(visits(mem, 0, now()))} visits on the timeline")
+    else:
+        print("timeline.py import Timeline.json   (a Google Maps Timeline export)")
