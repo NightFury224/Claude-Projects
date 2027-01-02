@@ -1,0 +1,9 @@
+[Unit]
+Description=Jarvis nightly reflection at 03:15 (after the Pi's 02:30 jobs)
+
+[Timer]
+OnCalendar=*-*-* 03:15
+Persistent=true
+
+[Install]
+WantedBy=timers.target

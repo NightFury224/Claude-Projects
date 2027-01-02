@@ -11,7 +11,8 @@ Run by a systemd timer (hourly); each run handles up to 20 conversations.
 import sys
 from datetime import datetime
 
-from common import HOME, config, stamp, tz
+import brain
+from common import HOME, config, local, stamp, tz
 from llm import LLMError, complete, parse_json
 from memory import FACT_KINDS, Memory
 
@@ -28,10 +29,18 @@ Reply with JSON only:
   "facts": [{{"subject": "person, project or thing", "statement": "one self-contained sentence",
              "kind": "fact | assumption | conclusion | promise",
              "due": "YYYY-MM-DD HH:MM or null (promises only)", "lines": [line ids]}}],
-  "ended": [ids of the existing facts above that this conversation shows are no longer true]}}
+  "ended": [ids of the existing facts above that this conversation shows are no longer true],
+  "importance": 1 to 10 (10 = a decision or commitment that matters for weeks; 1 = small talk),
+  "entities": [{{"name": "as said", "kind": "person | place | project | org",
+                "role": "how they relate to the owner, e.g. guide, labmate, mentor, investor, customer, or null",
+                "aliases": ["other names used for them"]}}],
+  "howtos": [{{"title": "how to ...", "steps": "the steps as explained"}}],
+  "ideas": ["product, startup or project ideas the owner voiced, one sentence each"],
+  "wins": ["things the owner achieved, shipped, fixed, learned or was praised for, one sentence each"]}}
 
 Only facts worth recalling later: decisions, plans, commitments, names and roles, numbers, dates.
-A promise is something the owner or someone else committed to do. Use [] when nothing qualifies."""
+A promise is something the owner or someone else committed to do. Only name entities that were
+named in the conversation. Use [] when nothing qualifies."""
 
 
 def summarise(mem, conv, cfg):
@@ -66,7 +75,37 @@ def summarise(mem, conv, cfg):
         fid = int(str(fid).lstrip("F")) if str(fid).lstrip("F").isdigit() else None
         if fid in related_ids:
             mem.end_fact(fid, conv["start_ms"])
+    keep_extras(mem, conv, reply, cfg)
     return added
+
+
+def keep_extras(mem, conv, reply, cfg):
+    """Brain 2: importance, people/places/projects, how-tos, ideas and wins from one conversation."""
+    brain.ensure(mem)
+    cid, when = conv["id"], conv["start_ms"]
+    brain.set_importance(mem, cid, reply.get("importance"))
+    facts_here = mem.db.execute("SELECT id, subject, statement FROM facts WHERE conversation_id=?", (cid,)).fetchall()
+    for e in reply.get("entities") or []:
+        if not isinstance(e, dict) or not str(e.get("name", "")).strip():
+            continue
+        role = e.get("role") if e.get("role") not in (None, "null", "") else None
+        eid = brain.upsert_entity(mem, e.get("kind", "person"), str(e["name"])[:80],
+                                  [str(a)[:80] for a in e.get("aliases") or []], role)
+        brain.link(mem, eid, conversation_id=cid, at_ms=when)
+        names = [str(e["name"]).lower()] + [str(a).lower() for a in e.get("aliases") or []]
+        for f in facts_here:
+            if any(n and (n in f["subject"].lower() or n in f["statement"].lower()) for n in names):
+                brain.link(mem, eid, fact_id=f["id"], at_ms=when)
+    for h in reply.get("howtos") or []:
+        if isinstance(h, dict) and h.get("title") and h.get("steps"):
+            brain.add_procedure(mem, str(h["title"]), str(h["steps"]), cid)
+    for idea in reply.get("ideas") or []:
+        if str(idea).strip():
+            brain.add_idea(mem, str(idea), when, cid)
+    day = local(when, cfg).strftime("%Y-%m-%d")
+    for win in reply.get("wins") or []:
+        if str(win).strip():
+            brain.add_brag(mem, day, str(win), source=f"conversation {cid}")
 
 
 def parse_due(text, cfg):

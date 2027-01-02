@@ -5,7 +5,8 @@ It talks MCP over stdin/stdout (no network port at all) and needs only Python's 
 Register it once for every Claude Code session of this user:
     claude mcp add --scope user jarvis -- python3 ~/jarvis/mcp_server.py
 
-Tools: search_memory, recent_conversations, get_conversation, memory_facts, open_promises, remember.
+Tools: search_memory, recent_conversations, get_conversation, memory_facts, open_promises, remember,
+person_page, list_people, howto, reflections, ideas, brag_document. (The vault is never exposed here.)
 """
 import json
 import sys
@@ -41,6 +42,28 @@ TOOLS = [
     {"name": "open_promises",
      "description": "Things the owner or others committed to do that are still open, with due times if known.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "person_page",
+     "description": "Everything known about one person, place, project or organisation: role, facts with dates, "
+                    "recent conversations, open promises and who else they are linked with.",
+     "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+    {"name": "list_people",
+     "description": "People, places, projects or organisations in memory, optionally by role (mentor, investor, "
+                    "guide, customer...).",
+     "inputSchema": {"type": "object", "properties": {
+         "kind": {"type": "string", "enum": ["person", "place", "project", "org"]},
+         "role": {"type": "string"}}}},
+    {"name": "howto",
+     "description": "How-tos the owner explained or was told (steps), matching a topic.",
+     "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]}},
+    {"name": "reflections",
+     "description": "Jarvis's nightly reflections on the owner's days: themes, patterns, what mattered.",
+     "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 7}}}},
+    {"name": "ideas",
+     "description": "Ideas the owner has voiced (product, startup, project), most often repeated first.",
+     "inputSchema": {"type": "object", "properties": {"recurring_only": {"type": "boolean"}}}},
+    {"name": "brag_document",
+     "description": "The owner's wins, achievements and praise, by day, for reviews and reflection.",
+     "inputSchema": {"type": "object", "properties": {"since": {"type": "string", "description": "YYYY-MM-DD"}}}},
     {"name": "remember",
      "description": "Save a note to the owner's memory, for something they asked you to remember.",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
@@ -53,12 +76,22 @@ def who(row):
     return {"me": "you", "other": "someone else"}.get(row["speaker"], "unknown")
 
 
+def _emb(cfg):
+    try:
+        import embed
+        return embed.get(cfg)
+    except Exception:  # noqa: BLE001 - words-only search
+        return None
+
+
 def run_tool(name, args, mem, cfg):
+    import brain
+    brain.ensure(mem)
     if name == "search_memory":
         days = args.get("days")
-        rows = mem.search(str(args.get("query", "")),
-                          since_ms=now_ms() - int(float(days) * 86_400_000) if days else None,
-                          speaker="me" if args.get("only_me") else None, limit=25)
+        rows = brain.search(mem, str(args.get("query", "")), _emb(cfg),
+                            since_ms=now_ms() - int(float(days) * 86_400_000) if days else None,
+                            speaker="me" if args.get("only_me") else None, limit=25)
         if not rows:
             return "Nothing in memory matches that."
         return "\n".join(f"{stamp(r['start_ms'], cfg)} · {who(r)} · conversation {r['conversation_id'] or '-'}: "
@@ -95,6 +128,38 @@ def run_tool(name, args, mem, cfg):
             return "No open promises."
         return "\n".join(f"{p['statement']}" + (f" (due {stamp(p['due_ms'], cfg)})" if p.get("due_ms") else "")
                          for p in rows)
+    if name == "person_page":
+        p = brain.page(mem, str(args.get("name", "")))
+        if not p:
+            return "Nobody by that name in memory."
+        out = [f"{p['kind']}: {p['name']}" + (f" ({p['role']})" if p.get("role") else "")
+               + (f", also called {', '.join(p['aliases'])}" if p["aliases"] else "")]
+        if p.get("summary"):
+            out.append(p["summary"])
+        out += [f"- {f['statement']}" for f in p["facts"][:15]]
+        out += [f"- promise: {f['statement']}" for f in p["promises"]]
+        out += [f"- earlier, no longer true: {f['statement']}" for f in p["past_facts"][:5]]
+        out += [f"- {stamp(c['start_ms'], cfg)}: {c.get('title') or 'conversation'} [conversation {c['id']}]"
+                for c in p["conversations"]]
+        if p["related"]:
+            out.append("Linked with: " + ", ".join(f"{r['name']} ({r['shared']})" for r in p["related"]))
+        return "\n".join(out)
+    if name == "list_people":
+        rows = brain.entities(mem, args.get("kind") or None, args.get("role") or None)
+        return "\n".join(f"{r['kind']}: {r['name']}" + (f" ({r['role']})" if r.get("role") else "") for r in rows) \
+            or "Nobody recorded yet."
+    if name == "howto":
+        rows = brain.procedures(mem, str(args.get("topic", "")))
+        return "\n\n".join(f"{r['title']}:\n{r['steps']}" for r in rows) or "No how-to on that."
+    if name == "reflections":
+        rows = mem.db.execute("SELECT * FROM reflections ORDER BY id DESC LIMIT ?", (int(args.get("limit") or 7),))
+        return "\n".join(f"{r['day']}: {r['text']}" for r in rows) or "No reflections yet."
+    if name == "ideas":
+        rows = brain.ideas(mem, recurring_only=bool(args.get("recurring_only")))
+        return "\n".join(f"({r['mentions']}x) {r['text']}" for r in rows) or "No ideas noted yet."
+    if name == "brag_document":
+        rows = brain.brag_entries(mem, args.get("since") or None)
+        return "\n".join(f"{r['day']}: {r['text']}" for r in rows) or "No wins recorded yet."
     if name == "remember":
         text = str(args.get("text", "")).strip()
         if not text:

@@ -42,8 +42,8 @@ class McpTest(unittest.TestCase):
         self.proc.stdin.flush()
         return None if notify else json.loads(self.proc.stdout.readline())
 
-    def tool(self, name, **args):
-        return self.send("tools/call", {"name": name, "arguments": args})["result"]
+    def tool(self, tool_name, **args):
+        return self.send("tools/call", {"name": tool_name, "arguments": args})["result"]
 
     def test_protocol_and_tools(self):
         init = self.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -52,13 +52,25 @@ class McpTest(unittest.TestCase):
         self.send("notifications/initialized", notify=True)          # no reply expected
         names = [t["name"] for t in self.send("tools/list")["result"]["tools"]]
         self.assertEqual(names, ["search_memory", "recent_conversations", "get_conversation", "memory_facts",
-                                 "open_promises", "remember"])
+                                 "open_promises", "person_page", "list_people", "howto", "reflections", "ideas",
+                                 "brag_document", "remember"])
+        self.assertFalse(any("vault" in n for n in names))            # the vault never reaches a model
         found = self.tool("search_memory", query="lab timetable")["content"][0]["text"]
         self.assertIn("you · conversation 1: Ravi, let's move", found)
         self.assertIn("Ravi, let's move", self.tool("get_conversation", id=1)["content"][0]["text"])
         self.assertIn("Lab meeting moved", self.tool("memory_facts", query="Ravi")["content"][0]["text"])
         self.assertEqual(self.tool("remember", text="Buy a 27 W supply")["content"][0]["text"], "Saved to memory.")
         self.assertIn("27 W", self.tool("search_memory", query="supply")["content"][0]["text"])
+        import brain
+        mem = brain.ensure(Memory(Path(self.dir.name) / "memory.db"))
+        rid = brain.upsert_entity(mem, "person", "Ravi", role="labmate")
+        brain.link(mem, rid, conversation_id=1)
+        brain.add_procedure(mem, "Reset the lab DAQ", "Power off, hold reset, reload config")
+        mem.close()
+        page = self.tool("person_page", name="ravi")["content"][0]["text"]
+        self.assertIn("person: Ravi (labmate)", page)
+        self.assertIn("Lab meeting moved", page)                  # a fact naming him
+        self.assertIn("hold reset", self.tool("howto", topic="DAQ reset")["content"][0]["text"])
         self.assertTrue(self.tool("nope")["isError"])
         self.assertEqual(self.send("bogus/method")["error"]["code"], -32601)
 

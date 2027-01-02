@@ -1,0 +1,9 @@
+[Unit]
+Description=Jarvis weekly brief and exam, Sundays at 09:45
+
+[Timer]
+OnCalendar=Sun *-*-* 09:45
+Persistent=true
+
+[Install]
+WantedBy=timers.target

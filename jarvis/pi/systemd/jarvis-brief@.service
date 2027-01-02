@@ -1,0 +1,8 @@
+# Briefs on Telegram: morning, evening or weekly (the part after @).
+[Unit]
+Description=Jarvis %i brief
+
+[Service]
+Type=oneshot
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/brief.py %i
+WorkingDirectory=%h/jarvis

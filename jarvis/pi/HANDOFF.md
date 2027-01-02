@@ -27,7 +27,8 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 > Register the Jarvis memory MCP server for my user, so every Claude Code session here can search my
 > recorded conversations: `claude mcp add --scope user jarvis -- python3 ~/jarvis/mcp_server.py`.
 > This changes `~/.claude.json`; back it up first and log it. Then check `claude mcp list` shows it
-> connected, and post on TALK.
+> connected, and post on TALK. (The exact command, with Jarvis's own Python, is printed at the end of
+> install.sh.)
 
 ## C. Telegram: ask from anywhere, approve from my phone
 

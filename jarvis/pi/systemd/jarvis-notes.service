@@ -4,7 +4,7 @@ Description=Jarvis conversation notes
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 %h/jarvis/notes.py
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/notes.py
 WorkingDirectory=%h/jarvis
 Nice=10
 TimeoutStartSec=1h

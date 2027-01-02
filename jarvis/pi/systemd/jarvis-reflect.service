@@ -1,0 +1,10 @@
+# Nightly reflection: reflections, page summaries, answers worked out in advance, morning cards.
+[Unit]
+Description=Jarvis nightly reflection
+
+[Service]
+Type=oneshot
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/reflect.py
+WorkingDirectory=%h/jarvis
+Nice=10
+TimeoutStartSec=1h

@@ -1,0 +1,10 @@
+[Unit]
+Description=Jarvis evening brief at 21:30
+
+[Timer]
+OnCalendar=*-*-* 21:30
+Persistent=false
+Unit=jarvis-brief@evening.service
+
+[Install]
+WantedBy=timers.target

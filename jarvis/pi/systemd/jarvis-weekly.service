@@ -1,0 +1,10 @@
+# Sunday: the weekly brief (recurring ideas, wins) and the memory exam.
+[Unit]
+Description=Jarvis weekly brief and memory exam
+
+[Service]
+Type=oneshot
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/brief.py weekly
+ExecStart=/bin/sh -c '%h/jarvis/venv/bin/python %h/jarvis/exam.py | %h/jarvis/venv/bin/python -c "import sys, brief; brief.send(sys.stdin.read())"'
+WorkingDirectory=%h/jarvis
+TimeoutStartSec=1h

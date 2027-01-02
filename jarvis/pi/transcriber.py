@@ -192,6 +192,29 @@ def hallucinated(text, seg):
     return getattr(seg, "no_speech_prob", 0) > 0.6 and getattr(seg, "avg_logprob", 0) < -1.0
 
 
+def route_memo(mem, text, when, cfg):
+    """A voice note that starts with a keyword also goes where it belongs: "brag ..." to your wins,
+    "idea ..." to the idea journal, "lab ..." to the DDP lab journal."""
+    import brain
+    m = re.match(r"\s*(brag|win|idea|lab)\b[\s,.:-]*(.*)", text, re.I | re.S)
+    if not m or not m.group(2).strip():
+        return None
+    kind, body = m.group(1).lower(), m.group(2).strip()
+    brain.ensure(mem)
+    day = local(when, cfg).strftime("%Y-%m-%d")
+    if kind in ("brag", "win"):
+        brain.add_brag(mem, day, body, source="voice note")
+    elif kind == "idea":
+        brain.add_idea(mem, body, when)
+    elif kind == "lab":
+        try:
+            import life
+            life.lab_entry(mem, body, when)
+        except ImportError:
+            pass
+    return kind
+
+
 def parse_chunk_name(path):
     m = re.fullmatch(r"(\d{10,16})_(\d{1,9})", path.stem)
     return (int(m.group(1)), int(m.group(2))) if m else None
@@ -262,6 +285,7 @@ class Transcriber:
                     text = " ".join(t for _, _, t in segs)
                 if text:
                     self.mem.add_note(text, when, source=f"memo-{source}")
+                    route_memo(self.mem, text, when, self.cfg)
                 (done / f"{path.stem}.json").write_text(json.dumps({"text": text, "at_ms": when}))
                 self._keep_audio(path, when)
                 log(f"memo {path.name}: {len(text)} characters")
@@ -381,6 +405,14 @@ class Transcriber:
         """Close conversations nobody is adding to, and delete raw audio past its keep date."""
         horizon = now_ms() - 20 * 60_000
         self._delete(self.mem.finalize(horizon))
+        try:  # search by meaning: embed whatever is new (lines, notes, facts, reflections, documents)
+            import brain
+            import embed
+            emb = embed.get(self.cfg, self.home)
+            if emb is not None:
+                brain.index_missing(brain.ensure(self.mem), emb)
+        except Exception as e:  # noqa: BLE001 - words-only search keeps working
+            log("indexing by meaning failed:", e)
         self._drop_pending([r for r in self.mem.pending() if r["speech_end_ms"] < horizon])
         cutoff = now_ms() - int(self.cfg["keep_audio_days"] * 86_400_000)
         self._delete(self.mem.expire_audio(cutoff))

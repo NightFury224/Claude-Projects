@@ -21,6 +21,8 @@ SPEAKER_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-rec
 # Hindi and Hinglish: Oriserve's Whisper-Hindi2Hinglish-Apex (Apache-2.0), converted by this repo's
 # "Build Jarvis models" workflow. It won the bake-off: ~4% errors on Hindi where Whisper small had ~43%.
 APEX_URL="https://github.com/NightFury224/Claude-Projects/releases/download/jarvis-models/apex-ct2-int8.tar.gz"
+# Search by meaning: multilingual-e5-small, int8 ONNX (MIT), pinned to one revision.
+E5_URL="https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 [ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not root."; exit 1; }
@@ -57,9 +59,10 @@ done
 say "2/5  Python packages in $DEST/venv (faster-whisper, sherpa-onnx; ~100 MB, ready-made for the Pi)"
 [ -x "$DEST/venv/bin/python" ] || python3 -m venv "$DEST/venv"
 "$DEST/venv/bin/pip" install -q --upgrade pip
-"$DEST/venv/bin/pip" install -q "faster-whisper==1.2.1" "sherpa-onnx==2.0.4" numpy
+"$DEST/venv/bin/pip" install -q "faster-whisper==1.2.1" "sherpa-onnx==2.0.4" numpy "sqlite-vec==0.1.9" \
+  "pypdf==7.4.2" "trafilatura==2.4.0"
 
-say "3/5  Models (speaker 29 MB, Whisper small ~480 MB, Hinglish Apex ~780 MB; downloaded once)"
+say "3/5  Models (speaker 29 MB, Whisper small ~480 MB, Hinglish Apex ~780 MB, meaning 120 MB; once)"
 mkdir -p "$DEST/models"
 if [ ! -s "$DEST/models/$SPEAKER_MODEL" ]; then
   curl -fL --retry 3 -o "$DEST/models/$SPEAKER_MODEL.part" "$SPEAKER_URL"
@@ -72,13 +75,20 @@ if [ ! -s "$DEST/models/apex-ct2-int8/model.bin" ]; then
   tar -xzf "$DEST/models/apex-ct2-int8.tar.gz" -C "$DEST/models"
   rm -f "$DEST/models/apex-ct2-int8.tar.gz" "$DEST/models/apex-ct2-int8.tar.gz.sha256"
 fi
+mkdir -p "$DEST/models/e5-small"
+for f in onnx/model_quantized.onnx tokenizer.json; do
+  target="$DEST/models/e5-small/$(basename "$f")"
+  [ -s "$target" ] || { curl -fL --retry 3 -o "$target.part" "$E5_URL/$f" && mv "$target.part" "$target"; }
+done
 "$DEST/venv/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("small", device="cpu", compute_type="int8")' \
   2>&1 | grep -v -i warn || true
 
 say "4/5  Services (systemd user units)"
 systemctl --user daemon-reload
-systemctl --user enable --now jarvis-server.service jarvis-transcriber.service jarvis-notes.timer
+systemctl --user enable --now jarvis-server.service jarvis-transcriber.service jarvis-notes.timer \
+  jarvis-reflect.timer jarvis-brief-morning.timer jarvis-brief-evening.timer jarvis-weekly.timer
 systemctl --user restart jarvis-server.service jarvis-transcriber.service
+(cd "$DEST" && "$DEST/venv/bin/python" embed.py backfill) || true   # index what's already stored
 if [ -s "$HOME/.config/jarvis/telegram_token" ]; then
   systemctl --user enable --now jarvis-telegram.service
   systemctl --user restart jarvis-telegram.service
@@ -106,7 +116,7 @@ Done. Next steps:
         ./install.sh            # starts the bot
         cat ~/.config/jarvis/telegram_pair_code   # then send /pair CODE to your bot
   • Memory for every Claude chat on the Pi (changes ~/.claude.json; your call):
-        claude mcp add --scope user jarvis -- python3 $DEST/mcp_server.py
+        claude mcp add --scope user jarvis -- $DEST/venv/bin/python $DEST/mcp_server.py
   • Approvals on your phone for one chat: see $DEST/approve_hook.py for the settings snippet.
   • Logs:  journalctl --user -u jarvis-transcriber -f
 EOF

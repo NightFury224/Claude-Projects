@@ -57,10 +57,14 @@ def time_window(question, now=None, cfg=None):
     return None, None, None
 
 
-def gather(mem, question, cfg=None):
-    """The lines, notes and facts most likely to answer the question, oldest first."""
+def gather(mem, question, cfg=None, emb=None):
+    """Everything likely to answer the question: lines (by words and meaning), facts, summaries,
+    pages of the people/places/projects it names, reflections, how-tos and the core profile.
+    The vault is never included."""
+    import brain
+    brain.ensure(mem)
     since, until, words = time_window(question, cfg=cfg)
-    hits = mem.search(question, since, until, limit=25)
+    hits = brain.search(mem, question, emb, since, until, limit=25)
     ids, lines = set(), []
     for h in hits:
         for row in mem.context(h["id"], before=2, after=2):
@@ -74,13 +78,36 @@ def gather(mem, question, cfg=None):
                 ids.add(row["id"])
                 lines.append(row)
     lines.sort(key=lambda r: r["start_ms"])
-    facts = mem.facts(question, limit=12)
+    facts = brain.search_facts(mem, question, emb)
     summaries = [c for c in mem.conversations(since, until, limit=15) if c.get("summary")] if since else []
-    return lines, facts, summaries, words
+    extra = {"pages": [p for p in (brain.page(mem, e["name"]) for e in brain.entities_in(mem, question)[:4]) if p],
+             "reflections": brain.search_reflections(mem, question, emb, limit=4),
+             "howtos": brain.procedures(mem, question, limit=3) if re.search(r"\bhow\b|kaise", question.lower()) else [],
+             "core": brain.core_profile(mem)}
+    try:
+        import timeline
+        extra["context"] = timeline.context_for(mem, [r["start_ms"] for r in hits[:8]], cfg)
+    except Exception:  # noqa: BLE001 - the timeline (M4) is optional
+        extra["context"] = []
+    return lines, facts, summaries, words, extra
 
 
-def _render(lines, facts, summaries, cfg):
+def _render(lines, facts, summaries, cfg, extra=None):
+    extra = extra or {}
     out, used = [], 0
+    if extra.get("core"):
+        out.append("ABOUT THE OWNER: " + "; ".join(f"{k}: {v}" for k, v in extra["core"].items()))
+    for p in extra.get("pages", []):
+        known = "; ".join(f["statement"] for f in p["facts"][:6])
+        role = f" ({p['role']})" if p.get("role") else ""
+        last = f", last seen {stamp(p['last_seen_ms'], cfg)}" if p.get("last_seen_ms") else ""
+        out.append(f"[P{p['id']}] {p['kind']} {p['name']}{role}{last}. {p.get('summary') or ''} {known}".strip())
+    for r in extra.get("reflections", []):
+        out.append(f"[R{r['id']}] reflection on {r['day']}: {r['text']}")
+    for h in extra.get("howtos", []):
+        out.append(f"[H{h['id']}] how-to: {h['title']}: {h['steps']}")
+    for c in extra.get("context", []):
+        out.append(f"[X] {c}")
     for f in facts:
         period = f"since {stamp(f['valid_from_ms'], cfg)}" if f.get("valid_from_ms") else ""
         if f.get("valid_to_ms"):
@@ -104,7 +131,7 @@ automatically, so words can be wrong; Hindi and English are mixed), notes they s
 learned earlier. Lines marked "you" are the owner speaking.
 
 Answer the question using only this material, in the second person ("you told Ravi..."). Cite the
-moments you rely on with their ids, like [#123] or [F4]. If the material does not answer it, say
+moments you rely on with their ids, like [#123], [F4] or [P2]. If the material does not answer it, say
 plainly that it isn't in your memory. Two to five sentences. Times are India time. Now: {now}.
 
 QUESTION: {question}
@@ -115,15 +142,21 @@ MATERIAL:
 Reply with JSON only: {{"answer": "...", "cited": [123, 456]}}"""
 
 
-def answer(mem, question, cfg=None):
+def answer(mem, question, cfg=None, emb=None):
     cfg = cfg or config()
     question = question.strip()[:500]
-    lines, facts, summaries, words = gather(mem, question, cfg)
+    if emb is None:
+        try:
+            import embed
+            emb = embed.get(cfg)
+        except Exception:  # noqa: BLE001 - no numpy/onnx here: words-only search
+            emb = None
+    lines, facts, summaries, words, extra = gather(mem, question, cfg, emb)
     by_id = {r["id"]: r for r in lines}
-    if not lines and not facts and not summaries:
+    if not lines and not facts and not summaries and not extra["pages"] and not extra["reflections"]:
         return {"answer": "I don't have anything about that in memory yet.", "citations": [], "window": words}
     prompt = PROMPT.format(now=stamp(now_ms(), cfg), question=question,
-                           material=_render(lines, facts, summaries, cfg))
+                           material=_render(lines, facts, summaries, cfg, extra))
     try:
         reply = parse_json(complete(prompt, cfg))
         text = str(reply.get("answer", "")).strip()

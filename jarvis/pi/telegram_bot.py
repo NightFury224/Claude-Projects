@@ -16,6 +16,9 @@ Messages:
   /promises                 open promises
   /forget N                 delete the last N minutes (asks you to confirm)
   /status                   how the Pi and the memory are doing
+  /who NAME · /people [role] · /crm     people pages; your founder CRM (mentors, investors, co-founders...)
+  /star [N]                 mark the last N minutes (default 5) as important
+  /ideas · /brag [TEXT] · /howto TOPIC  ideas you keep coming back to; your wins; how-tos
 Approvals: approve_hook.py (a Claude Code hook) drops requests in ~/jarvis/approvals/; they arrive
 here with Allow / Deny buttons, and only your taps count.
 
@@ -40,7 +43,8 @@ API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 HELP = ("I'm Jarvis. Ask me anything about what you've said or heard, and I'll answer from your memory.\n"
         "/remember TEXT — save a note (or send a voice note)\n/search WORDS — find moments\n"
         "/today — today's conversations\n/promises — open promises\n/forget N — delete the last N minutes\n"
-        "/status — how the Pi is doing")
+        "/status — how the Pi is doing\n/who NAME — a person's page · /people · /crm\n"
+        "/star — mark the last 5 minutes as important\n/ideas · /brag [text] · /howto TOPIC")
 
 
 def log(*parts):
@@ -161,6 +165,10 @@ class Bot:
             self.ask_forget(chat["id"], rest)
         elif cmd == "/status":
             self.status(chat["id"])
+        elif cmd in ("/who", "/people", "/crm", "/star", "/ideas", "/brag", "/howto"):
+            self.brain_command(chat["id"], cmd, rest.strip())
+        elif cmd == "/exam":
+            self.exam_command(chat["id"], rest.strip())
         else:
             threading.Thread(target=self.answer, args=(chat["id"], text), daemon=True).start()
 
@@ -271,6 +279,73 @@ class Bot:
     def status(self, chat):
         self.send(chat, describe(self.home, self.cfg))
 
+    def exam_command(self, chat, arg):
+        import exam
+        if arg.lower().startswith("add "):
+            q, sep, expect = arg[4:].partition("|")
+            if not sep or not q.strip() or not expect.strip():
+                return self.send(chat, "Usage: /exam add QUESTION | EXPECTED ANSWER")
+            n = exam.add(q, expect)
+            return self.send(chat, f"Added. The exam has {n} questions.")
+
+        def run():
+            self.send(chat, exam.report(*exam.run(cfg=self.cfg)))
+        self.send(chat, "Running your memory exam…")
+        threading.Thread(target=run, daemon=True).start()
+
+    def brain_command(self, chat, cmd, arg):
+        import brain
+        from common import local
+        mem = brain.ensure(self.memory())
+        try:
+            if cmd == "/who":
+                p = brain.page(mem, arg) if arg else None
+                if not p:
+                    return self.send(chat, "Who? /who NAME" if not arg else f"Nobody called {arg} in memory yet.")
+                out = [f"{p['name']}" + (f" — {p['role']}" if p.get("role") else "") + f" ({p['kind']})"]
+                if p.get("last_seen_ms"):
+                    out.append(f"Last talked: {stamp(p['last_seen_ms'], self.cfg)}")
+                out += [f"• {f['statement']}" for f in p["facts"][:8]]
+                out += [f"• Promise: {f['statement']}" for f in p["promises"]]
+                if p["related"]:
+                    out.append("Linked with: " + ", ".join(r["name"] for r in p["related"][:6]))
+                return self.send(chat, "\n".join(out))
+            if cmd in ("/people", "/crm"):
+                roles = ["mentor", "investor", "co-founder", "cofounder", "customer", "founder", "advisor"]
+                rows = brain.entities(mem, "person", arg or None) if cmd == "/people" else \
+                    [r for r in brain.entities(mem, "person") if any(x in (r.get("role") or "").lower() for x in roles)]
+                if not rows:
+                    return self.send(chat, "Nobody yet." if cmd == "/people" else
+                                     "No mentors, investors, co-founders or customers recorded yet.")
+                out = []
+                for r in rows[:30]:
+                    p = brain.page(mem, r["name"])
+                    due = f" · {len(p['promises'])} open" if p and p["promises"] else ""
+                    seen = f" · {stamp(p['last_seen_ms'], self.cfg)[:-7]}" if p and p.get("last_seen_ms") else ""
+                    out.append(f"• {r['name']}" + (f" ({r['role']})" if r.get("role") else "") + seen + due)
+                return self.send(chat, "\n".join(out))
+            if cmd == "/star":
+                n = brain.star_recent(mem, float(arg) if arg.replace(".", "").isdigit() else 5)
+                return self.send(chat, f"Starred {n} lines as important.")
+            if cmd == "/ideas":
+                rows = brain.ideas(mem)
+                return self.send(chat, "\n".join(f"• ({r['mentions']}×) {r['text']}" for r in rows[:20])
+                                 or "No ideas noted yet. Say them out loud and I'll catch them.")
+            if cmd == "/brag":
+                if arg:
+                    brain.add_brag(mem, local(now_ms(), self.cfg).strftime("%Y-%m-%d"), arg, source="telegram")
+                    return self.send(chat, "Added to your brag document.")
+                since = local(now_ms() - 7 * 86_400_000, self.cfg).strftime("%Y-%m-%d")
+                rows = brain.brag_entries(mem, since)
+                return self.send(chat, "\n".join(f"• {r['day'][5:]} {r['text']}" for r in rows)
+                                 or "No wins logged this week yet. /brag TEXT adds one.")
+            if cmd == "/howto":
+                rows = brain.procedures(mem, arg) if arg else brain.procedures(mem)
+                return self.send(chat, "\n\n".join(f"{r['title']}:\n{r['steps']}" for r in rows[:3])
+                                 or "No how-to on that yet.")
+        finally:
+            mem.close()
+
     # ------------------------------------------------------------------ buttons
     def on_callback(self, q):
         if not self.is_owner(q.get("from", {})):
@@ -288,6 +363,13 @@ class Bot:
         elif data.startswith("ap:"):
             _, rid, decision = data.split(":")
             reply = self.decide(rid, decision)
+        elif data.startswith("fb:"):
+            import brain
+            _, cid, vote = data.split(":")
+            mem = brain.ensure(self.memory())
+            brain.card_feedback(mem, int(cid), 1 if vote == "up" else -1)
+            mem.close()
+            reply = "Thanks, noted." if vote == "up" else "Got it, fewer like this."
         self.tg.call("answerCallbackQuery", callback_query_id=q["id"], text=reply[:190])
         if msg:
             self.tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"],

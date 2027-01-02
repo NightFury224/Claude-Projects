@@ -15,6 +15,11 @@ Routes (all need the token):
   GET  /enrol/status           how the last enrolment went
   POST /memo                   a voice note (audio) or {"text"} to remember
   POST /forget   {"minutes"}   delete everything from the last N minutes, audio and transcripts
+  GET  /entity?name=           a person, place or project page      GET /people?kind=&role=
+  POST /star     {"minutes"}   mark the last N minutes as important (or {"id": segment})
+  GET  /ideas  GET /brag?since=YYYY-MM-DD  GET /reflections?limit=
+  GET  /vault  POST /vault {"label","value","note"}  POST /vault/delete {"id"}
+                               IDs and numbers for you only: never sent to any model
 
 Safety:
 - It listens ONLY on this machine's Tailscale address, so only your own devices on the tailnet can
@@ -122,7 +127,10 @@ class Receiver(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         routes = {"/health": self.health, "/search": self.search, "/conversations": self.list_conversations,
-                  "/conversation": self.one_conversation, "/clip": self.clip, "/enrol/status": self.enrol_status}
+                  "/conversation": self.one_conversation, "/clip": self.clip, "/enrol/status": self.enrol_status,
+                  "/entity": self.entity, "/people": self.people, "/ideas": self.ideas, "/brag": self.brag,
+                  "/reflections": self.reflections, "/vault": self.vault_list}
+        routes.update(getattr(self, "extra_get", {}))
         if url.path not in routes:
             return self._reply(404, {"ok": False, "error": "not found"})
         if not self._authorised():
@@ -134,7 +142,8 @@ class Receiver(BaseHTTPRequestHandler):
 
     def do_POST(self):
         routes = {"/upload": self.upload, "/ask": self.ask, "/enrol": self.enrol, "/memo": self.memo,
-                  "/forget": self.forget}
+                  "/forget": self.forget, "/star": self.star, "/vault": self.vault_add, "/vault/delete": self.vault_delete}
+        routes.update(getattr(self, "extra_post", {}))
         path = urlparse(self.path).path
         if path not in routes:
             return self._reply(404, {"ok": False, "error": "not found"})
@@ -277,6 +286,74 @@ class Receiver(BaseHTTPRequestHandler):
         for p in paths:
             Path(p).unlink(missing_ok=True)
         self._reply(200, {"ok": True, "lines_deleted": n, "audio_deleted": len(paths)})
+
+    # ------------------------------------------------------------------ Brain 2
+    def _brain(self):
+        import brain
+        mem, cfg = self._memory()
+        return brain, brain.ensure(mem), cfg
+
+    def entity(self, q):
+        brain, mem, cfg = self._brain()
+        page = brain.page(mem, q.get("name", ""))
+        mem.close()
+        if not page:
+            return self._reply(404, {"ok": False, "error": "nobody by that name in memory"})
+        self._reply(200, {"ok": True, **page})
+
+    def people(self, q):
+        brain, mem, _ = self._brain()
+        rows = brain.entities(mem, q.get("kind") or None, q.get("role") or None)
+        mem.close()
+        self._reply(200, {"ok": True, "entities": rows})
+
+    def ideas(self, q):
+        brain, mem, _ = self._brain()
+        rows = brain.ideas(mem, recurring_only=q.get("recurring") == "1")
+        mem.close()
+        self._reply(200, {"ok": True, "ideas": rows})
+
+    def brag(self, q):
+        brain, mem, _ = self._brain()
+        rows = brain.brag_entries(mem, q.get("since") or None)
+        mem.close()
+        self._reply(200, {"ok": True, "brag": rows})
+
+    def reflections(self, q):
+        brain, mem, _ = self._brain()
+        rows = [dict(r) for r in mem.db.execute("SELECT * FROM reflections ORDER BY id DESC LIMIT ?",
+                                               (int(q.get("limit", 10)),))]
+        mem.close()
+        self._reply(200, {"ok": True, "reflections": rows})
+
+    def star(self):
+        body = self._json_body()
+        brain, mem, _ = self._brain()
+        n = brain.star(mem, [int(body["id"])]) if body.get("id") else brain.star_recent(mem, float(body.get("minutes", 5)))
+        mem.close()
+        self._reply(200, {"ok": True, "starred": n})
+
+    def vault_list(self, q):
+        brain, mem, _ = self._brain()
+        rows = brain.vault_list(mem)
+        mem.close()
+        self._reply(200, {"ok": True, "vault": rows})
+
+    def vault_add(self):
+        body = self._json_body()
+        if not body.get("label") or not body.get("value"):
+            return self._reply(400, {"ok": False, "error": "label and value needed"})
+        brain, mem, _ = self._brain()
+        vid = brain.vault_add(mem, str(body["label"]), str(body["value"]), str(body.get("note", "")))
+        mem.close()
+        self._reply(200, {"ok": True, "id": vid})
+
+    def vault_delete(self):
+        body = self._json_body()
+        brain, mem, _ = self._brain()
+        n = brain.vault_delete(mem, int(body.get("id", 0)))
+        mem.close()
+        self._reply(200, {"ok": True, "deleted": n})
 
     # ------------------------------------------------------------------ upload
     def upload(self):

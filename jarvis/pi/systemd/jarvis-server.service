@@ -4,7 +4,7 @@ Description=Jarvis server (Tailscale only)
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 %h/jarvis/receiver.py
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/receiver.py
 WorkingDirectory=%h/jarvis
 Restart=always
 RestartSec=15
