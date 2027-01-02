@@ -23,9 +23,11 @@ real speech and real Claude Code; **not yet run on the Pi or your phone**.
    structured experiment log with photos and data files, your analysis rerun on new data, thesis chapter
    drafts from your own notes, and an Accenture joining copilot that reads your offer and HR mail.
 
-Speech engines (see `BAKEOFF.md`): Whisper `small` for English, and Whisper-Hindi2Hinglish-Apex for Hindi
-and mixed speech, which writes Hindi in Latin letters ("main kal lab mein tha"). On test audio in the
-phone's format Apex made about 4 errors per 100 on Hindi, where `small` made 43.
+Speech engines (see `BAKEOFF.md`): Whisper `small` decides each piece of speech (up to 28 s) among English,
+Hindi and Marathi. English goes to `small`; Hindi and Marathi go to AI4Bharat's IndicConformer (one file per
+language), which writes Devanagari, English words included. On FLEURS test audio in the phone's format it
+made about 7 errors per 100 on Marathi and 2-9 on Hindi, and it is three to five times faster than the
+earlier Hinglish model (Apex), which stays as the fallback and as a setting.
 
 ---
 
@@ -74,8 +76,8 @@ cd ~/src/Claude-Projects/jarvis/pi && ./install.sh
 ```
 
 It copies the files to `~/jarvis`, makes a Python venv (faster-whisper, sherpa-onnx: ready-made for the
-Pi), downloads the speaker model (29 MB), Whisper `small` (~480 MB) and the Hinglish model Apex (~780 MB,
-converted by this repo's CI), and starts systemd **user**
+Pi), downloads the speaker model (29 MB), Whisper `small` (~480 MB), IndicConformer for Hindi and Marathi
+(2 x 660 MB, checked against their SHA-256) and the search model (120 MB), and starts systemd **user**
 services: `jarvis-server` (port 8770, Tailscale IP only), `jarvis-transcriber`, `jarvis-notes.timer`
 (hourly) and, once its token exists, `jarvis-telegram`. It follows the Pi's house rules: `.bak` copies of
 anything replaced and a line in `~/pi-setup-log.md`. Run it again to update. `pi/HANDOFF.md` has
@@ -201,8 +203,11 @@ Voice notes that start with **brag**, **idea** or **lab** are filed there automa
 - **"Upload on Wi-Fi only"** relies on Tailscale reporting the Wi-Fi as unmetered. If chunks wait
   forever while you're on Wi-Fi, turn that switch off.
 - **Silence is uploaded too** (~14 MB an hour). The Pi discards it; trimming on the phone would save data.
-- **Hindi is written in Latin letters** (Apex's style), so search for Hindi words the way you'd type
-  them in English letters. Speed on the Pi itself is not yet measured.
+- **Hindi and Marathi are written in Devanagari**, English words in them too ("ह्यूमिडिटी रेशियो"). Search by
+  meaning finds them from English questions; word search needs the Devanagari spelling.
+- **Hindi-English switching is the weak spot** (26 errors per 100 against Apex's 14.5 on the test clip). If
+  your real Hinglish reads badly, the next step is an overnight Apex pass over mixed pieces.
+- **Speed on the Pi** is estimated, not measured: about 0.6 s of computing per second of talk.
 - **The voice threshold (0.4) was calibrated on two test speakers**, not your voice and phone. After a
   day, run `transcriber.py calibrate` and adjust `me_threshold` if needed.
 - Audio is AAC, 16 kHz mono, 32 kbps: a clean format for speech recognition, unlike a 24 kbps MP3.

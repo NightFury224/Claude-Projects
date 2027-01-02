@@ -94,11 +94,14 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
 - Models via `llm.py`: `claude -p --tools "" --strict-mcp-config --setting-sources local
   --no-session-persistence` from an empty folder (the Pi chats' hooks must not fire). Not `--bare`:
   bare mode ignores the subscription login and needs an API key.
-- Speech engines (`jarvis/BAKEOFF.md`): `small` for English; Whisper-Hindi2Hinglish-Apex (CTranslate2
-  int8, built by the "Build Jarvis models" workflow into the `jarvis-models` release) for Hindi/mixed,
-  run with `language="en"` (with "hi" it garbles English) and once per speech turn (no fine timestamps).
-  Apex: ~4% spelling-independent errors on Hindi vs 43% for `small`, ~10x faster. Tara is best on Hindi
-  (1.9%) but ~6x slower: a later laptop/hosted "better pass", not the Pi.
+- The owner speaks mostly Hindi, Marathi, English and Hinglish (said 2 Jan 2027).
+- Speech engines (`jarvis/BAKEOFF.md`, bake-off 2): Whisper `small` picks each <=28 s piece's language among
+  en/hi/mr (29/30 Marathi, 30/30 Hindi right); English -> `small`, Hindi/Marathi -> AI4Bharat IndicConformer
+  600M (MIT, sherpa-onnx int8, one 660 MB file per language, pinned HF revision + SHA-256 in install.sh).
+  Marathi 6.8 / Hindi 1.8-8.8 errors per 100, 3-5x faster than Apex, no 30 s padding per turn. Weak spot:
+  Hindi-English switching (English words come out in Devanagari; 26.5 vs Apex 14.5). Apex
+  (Whisper-Hindi2Hinglish-Apex, CTranslate2 int8 in the `jarvis-models` release, `language="en"`,
+  per turn) is the fallback and a setting. Tara is best on pure Hindi but too slow for the Pi.
 - Whisper-style decoders stop at ~440 tokens; Devanagari uses several per word, so feed them <=12 s pieces.
 - Plan (Claude Doc "Jarvis build plan", updated 2 Jan 2027): next are M3 Brain 2 (hybrid search with
   multilingual-e5-small + sqlite-vec, memory types, nightly reflection, people pages, a personal memory exam),

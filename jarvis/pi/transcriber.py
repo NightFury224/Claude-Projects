@@ -105,9 +105,41 @@ class MixedCodeEngine:
         return out
 
 
+class IndicEngine:
+    """AI4Bharat IndicConformer (MIT), one language per model file, run by sherpa-onnx. It decodes with
+    CTC, so its cost follows the length of speech (no 30 s window per turn as with Whisper), and it
+    writes Devanagari, English words included. Bake-off 2: Marathi 6.8, Hindi 1.8-8.8 errors per 100."""
+
+    def __init__(self, model, tokens, threads):
+        import sherpa_onnx
+        self.rec = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(model=model, tokens=tokens, num_threads=threads)
+
+    def transcribe(self, audio, regions, **_):
+        out = []
+        for s, e in turns(audio, regions, limit=20.0):
+            stream = self.rec.create_stream()
+            stream.accept_waveform(SR, audio[int(s * SR):int(e * SR)].astype(np.float32))
+            self.rec.decode_stream(stream)
+            out.append((s, e, stream.result.text.strip()))
+        return out
+
+
+def pieces(regions, limit=28.0):
+    """Speech regions grouped into pieces of at most `limit` seconds: the language is decided per piece,
+    so switching between Marathi, Hindi and English across a conversation is followed."""
+    out = []
+    for s, e in regions:
+        if out and e - out[-1][0][0] <= limit:
+            out[-1].append((s, e))
+        else:
+            out.append([(s, e)])
+    return out
+
+
 class Engines:
-    """Speech-to-text engines, loaded on first use and kept. The English engine (faster-whisper)
-    also detects the language. An engine's "kind" is faster-whisper (default), qwen-asr or mixedcode."""
+    """Speech-to-text engines, loaded on first use and kept. Whisper `small` decides each piece's language
+    among the configured ones (en, hi, mr) and transcribes English; an engine's "kind" is faster-whisper
+    (default), indic (IndicConformer), qwen-asr or mixedcode."""
 
     def __init__(self, cfg, home=HOME):
         self.cfg, self.models, self.home = cfg, {}, Path(home)
@@ -131,24 +163,59 @@ class Engines:
         return self.models[name]
 
     def detect(self, audio, regions):
+        """The most likely of the configured languages (Whisper small, limited to en/hi/mr: on FLEURS it
+        told Marathi from Hindi 59 times in 60). Returns (language, probability among them)."""
         speech = np.concatenate([audio[int(s * SR):int(e * SR)] for s, e in regions])[:30 * SR]
-        lang, prob, _ = self._model(self.cfg["engines"]["en"]["model"]).detect_language(speech)
-        return lang, prob
+        _, _, probs = self._model(self.cfg["engines"]["en"]["model"]).detect_language(speech)
+        probs = {k: p for k, p in probs if k in self.cfg["engines"]}
+        if not probs:
+            return "hi", 0.0
+        lang = max(probs, key=probs.get)
+        return lang, probs[lang] / max(1e-9, sum(probs.values()))
+
+    def _engine(self, key):
+        """The configured engine for a language, falling back when its model isn't installed yet:
+        IndicConformer -> Apex -> Whisper small."""
+        engine = dict(self.cfg["engines"].get(key) or self.cfg["engines"].get("hi") or self.cfg["engines"]["en"])
+        if engine.get("kind") == "indic" and self.resolve(engine["model"]) is None:
+            apex = "models/apex-ct2-int8"
+            engine = {"model": apex, "language": "en", "per_turn": True} if self.resolve(apex) else \
+                {"model": self.cfg["engines"]["en"]["model"]}
+        return engine
+
+    def transcribe_lines(self, audio, regions):
+        """-> [(start_s, end_s, text, language)], the language decided per piece of speech."""
+        out = []
+        for group in pieces(regions, float(self.cfg.get("language_piece_s", 28))):
+            lang, _ = self.detect(audio, group)
+            out += [(s, e, t, lang) for s, e, t in self._run(lang, audio, group)]
+        return out
 
     def transcribe(self, audio, regions):
-        """-> (language, [(start_s, end_s, text)])"""
-        lang, prob = self.detect(audio, regions)
-        key = "en" if lang == "en" and prob >= 0.6 else "hi"
-        engine = dict(self.cfg["engines"][key])
-        if key == "hi" and engine.get("kind", "faster-whisper") == "faster-whisper" \
-                and self.resolve(engine["model"]) is None:
+        """-> (language(s), [(start_s, end_s, text)]); languages by share of speech, e.g. "mr+en"."""
+        lines = self.transcribe_lines(audio, regions)
+        share = {}
+        for s, e, _, lang in lines:
+            share[lang] = share.get(lang, 0) + e - s
+        return "+".join(sorted(share, key=share.get, reverse=True)) or "-", [(s, e, t) for s, e, t, _ in lines]
+
+    def _run(self, key, audio, regions):
+        engine = self._engine(key)
+        kind = engine.get("kind", "faster-whisper")
+        if kind == "indic":
+            model = self.resolve(engine["model"])
+            if model not in self.models:
+                tokens = self.resolve(engine.get("tokens") or str(Path(engine["model"]).parent / "indicconformer-tokens.txt"))
+                self.models[model] = IndicEngine(model, tokens, self.cfg["threads"])
+            lines = self.models[model].transcribe(audio, regions)
+            return [(s, e, t) for s, e, t in lines if t and not hallucinated(t, None)]
+        if key != "en" and kind == "faster-whisper" and self.resolve(engine["model"]) is None:
             engine = {"model": self.cfg["engines"]["en"]["model"]}   # missing model: still transcribe
-        opts = {**FIXED, **{k: v for k, v in engine.items() if k != "model"}}
+        opts = {**FIXED, **{k: v for k, v in engine.items() if k not in ("model", "tokens")}}
         if key == "en":
             opts.setdefault("language", "en")
         elif "language" not in opts:
             opts.setdefault("multilingual", True)  # per-segment language: handles switching mid-talk
-        kind = engine.get("kind", "faster-whisper")
         if kind != "faster-whisper":
             if engine["model"] not in self.models:
                 cls = QwenASREngine if kind == "qwen-asr" else MixedCodeEngine
@@ -156,7 +223,7 @@ class Engines:
                 self.models[engine["model"]] = cls(str(path) if path.exists() else engine["model"],
                                                    self.cfg["threads"])
             lines = self.models[engine["model"]].transcribe(audio, regions)
-            return "hi", [(s, e, t) for s, e, t in lines if t and not hallucinated(t, None)]
+            return [(s, e, t) for s, e, t in lines if t and not hallucinated(t, None)]
         opts.pop("kind", None)
         if opts.pop("per_turn", False):
             # Models without fine timestamps (Apex) give one line per 30 s window; one call per speech
@@ -168,14 +235,15 @@ class Engines:
                 text = " ".join(seg.text.strip() for seg in segments).strip()
                 if text and not hallucinated(text, None) and text.lower() != "nan":
                     out.append((s, e, text))
-            return (lang if key == "en" else "hi"), out
-        segments, _ = self._model(engine["model"]).transcribe(audio, **opts)
+            return out
+        lo, hi = regions[0][0], regions[-1][1]      # this piece only; times back on the chunk's clock
+        segments, _ = self._model(engine["model"]).transcribe(audio[int(lo * SR):int(hi * SR)], **opts)
         out = []
-        for s in segments:
-            text = s.text.strip()
-            if text and not hallucinated(text, s):
-                out.append((s.start, s.end, text))
-        return (lang if key == "en" else "hi"), out
+        for seg in segments:
+            text = seg.text.strip()
+            if text and not hallucinated(text, seg):
+                out.append((lo + seg.start, lo + seg.end, text))
+        return out
 
 
 def hallucinated(text, seg):
@@ -374,16 +442,20 @@ class Transcriber:
         threshold = self.cfg["me_threshold"]
         speech_s = sum(e - s for s, e in regions)
         me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
-        lang, lines = self.engines.transcribe(audio, regions)
+        detailed = self.engines.transcribe_lines(audio, regions)
+        share = {}
+        for s, e, _, line_lang in detailed:
+            share[line_lang] = share.get(line_lang, 0) + e - s
+        lang = "+".join(sorted(share, key=share.get, reverse=True)) or "-"
         windows_cfg = self.cfg["only_me_windows"]
         segments = []
-        for s, e, text in lines:
+        for s, e, text, line_lang in detailed:
             abs_start = start_ms + int(s * 1000)
             speaker = speaker_for(s, e, scored, threshold) if have_print else "?"
             if speaker != "me" and in_windows(abs_start, windows_cfg, self.cfg):
                 continue  # class mode: only your own words are stored
             segments.append({"start_ms": abs_start, "end_ms": start_ms + int(e * 1000),
-                             "speaker": speaker, "lang": lang, "text": text})
+                             "speaker": speaker, "lang": line_lang, "text": text})
         span = (start_ms + int(regions[0][0] * 1000), start_ms + int(regions[-1][1] * 1000)) if regions else (None, None)
         if not segments:
             self.mem.record_chunk(name, start_ms, dur_ms, "empty", int(speech_s * 1000), int(me_s * 1000), lang,

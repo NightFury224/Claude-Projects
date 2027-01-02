@@ -35,14 +35,19 @@ DEFAULTS = {
     "threads": 3,                    # leave one core for everything else on the Pi
     "max_temp_c": 70,                # pause transcription above this
     "speaker_model": "models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
-    "engines": {                     # faster-whisper model name, or a folder (relative to ~/jarvis)
-        "en": {"model": "small"},
-        # Hindi and mixed speech: Whisper-Hindi2Hinglish-Apex, the bake-off winner. It writes Hindi in
-        # Latin letters ("main kal lab mein tha"), which also makes it fast. language "en" is its
-        # working mode: "hi" turns English into garbage. per_turn: it has no fine timestamps, so it
-        # runs once per speech turn. Falls back to small if the folder is missing.
-        "hi": {"model": "models/apex-ct2-int8", "language": "en", "per_turn": True},
+    # One engine per language. Whisper small decides each piece of speech (up to language_piece_s) among
+    # these keys, then the piece goes to that engine (bake-off 2, jarvis/BAKEOFF.md):
+    "engines": {
+        "en": {"model": "small"},    # English: faster-whisper model name or a folder under ~/jarvis
+        # Hindi and Marathi: AI4Bharat IndicConformer 600M (MIT), one sherpa-onnx file per language. Fast on
+        # the Pi (CTC, cost follows the speech, no 30 s window per turn) and writes Devanagari, English
+        # words included. Until the files are installed it falls back to Apex, then to small.
+        "hi": {"kind": "indic", "model": "models/indicconformer/indicconformer-hi.int8.onnx"},
+        "mr": {"kind": "indic", "model": "models/indicconformer/indicconformer-mr.int8.onnx"},
+        # The earlier Hindi/Hinglish choice, better on Hindi-English switching but ~3-6x slower:
+        # "hi": {"model": "models/apex-ct2-int8", "language": "en", "per_turn": True},
     },
+    "language_piece_s": 28,
     "llm": {"order": ["claude", "gemini"], "claude_model": "sonnet", "timeout_s": 180},
 }
 

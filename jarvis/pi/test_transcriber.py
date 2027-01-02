@@ -1,6 +1,6 @@
 """End-to-end test of the transcriber on real speech. Needs faster-whisper, sherpa-onnx, ffmpeg,
 the Whisper `small` model and the speaker model. Run with the test audio folder:
-    JARVIS_TEST_AUDIO=dir JARVIS_SPEAKER_MODEL=path python3 test_transcriber.py
+    JARVIS_TEST_AUDIO=dir JARVIS_SPEAKER_MODEL=path [JARVIS_INDIC_MODELS=dir] python3 test_transcriber.py
 The folder holds lecture_en.wav (one speaker, English) and hindi.wav (another speaker, Hindi)."""
 import os
 import shutil
@@ -31,8 +31,11 @@ class TranscriberTest(unittest.TestCase):
         (home / "models").mkdir()
         shutil.copy(MODEL, home / "models" / MODEL.name)
         apex = Path(os.environ.get("JARVIS_APEX_MODEL", ""))
-        if (apex / "model.bin").exists():      # the real Hindi engine; without it, small stands in
+        if (apex / "model.bin").exists():      # the earlier Hindi engine, the fallback for IndicConformer
             (home / "models" / "apex-ct2-int8").symlink_to(apex)
+        indic = Path(os.environ.get("JARVIS_INDIC_MODELS", ""))
+        if (indic / "indicconformer-hi.int8.onnx").exists():   # the Hindi and Marathi engines
+            (home / "models" / "indicconformer").symlink_to(indic)
         import common
         cfg = common.config()
         cfg.update(speaker_model=f"models/{MODEL.name}", threads=4, **settings)

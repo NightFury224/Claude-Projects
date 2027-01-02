@@ -21,6 +21,12 @@ SPEAKER_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-rec
 # Hindi and Hinglish: Oriserve's Whisper-Hindi2Hinglish-Apex (Apache-2.0), converted by this repo's
 # "Build Jarvis models" workflow. It won the bake-off: ~4% errors on Hindi where Whisper small had ~43%.
 APEX_URL="https://github.com/NightFury224/Claude-Projects/releases/download/jarvis-models/apex-ct2-int8.tar.gz"
+# Hindi and Marathi: AI4Bharat IndicConformer 600M (MIT) packaged for sherpa-onnx, one file per language,
+# pinned to one revision and checked against its SHA-256 (bake-off 2 winner for Marathi and Hindi).
+IC_URL="https://huggingface.co/Gowtham-Docglasses-AI/indic-conformer-600m-sherpa-onnx-int8/resolve/9fa6d9a76a863c4449935086f56155d3bc3994c1"
+IC_SHA_hi="e7d10ea05377022004fb548c3d59bc0c114bd62276f0190410c0da64e16d4930"
+IC_SHA_mr="c032dd8418d50de53de1b7314bb8a8d85552d4e4c2b011e0f7807bf82b73f9c4"
+IC_SHA_tokens="d4130fcac3d8300b5c225070b01a23487087835465b6898ea5ebf7023e7e55b4"
 # Search by meaning: multilingual-e5-small, int8 ONNX (MIT), pinned to one revision.
 E5_URL="https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 
@@ -48,7 +54,8 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { echo "Needs P
 python3 -c 'import sqlite3; sqlite3.connect(":memory:").execute("CREATE VIRTUAL TABLE t USING fts5(x)")' \
   || { echo "This Python's SQLite lacks FTS5 full-text search."; exit 1; }
 FREE_MB=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
-[ "$FREE_MB" -gt 3500 ] || { echo "Only ${FREE_MB} MB free; Jarvis needs about 2.5 GB for models plus room for audio."; exit 1; }
+NEED_MB=3500; [ -d "$HOME/jarvis/models" ] && NEED_MB=800   # an update downloads only what's new
+[ "$FREE_MB" -gt "$NEED_MB" ] || { echo "Only ${FREE_MB} MB free; Jarvis needs about 2.5 GB for models plus room for audio."; exit 1; }
 
 say "1/5  Files -> $DEST (backups of replaced files in $DEST/.bak)"
 mkdir -p "$DEST/.bak" "$UNITS"
@@ -77,12 +84,26 @@ say "2/5  Python packages in $DEST/venv (faster-whisper, sherpa-onnx; ~100 MB, r
 "$DEST/venv/bin/pip" install -q "faster-whisper==1.2.1" "sherpa-onnx==2.0.4" numpy "sqlite-vec==0.1.9" \
   "pypdf==7.4.2" "trafilatura==2.4.0"
 
-say "3/5  Models (speaker 29 MB, Whisper small ~480 MB, Hinglish Apex ~780 MB, meaning 120 MB; once)"
+say "3/5  Models (speaker 29 MB, Whisper small ~480 MB, Hindi and Marathi 2 x 660 MB, meaning 120 MB; once)"
 mkdir -p "$DEST/models"
 if [ ! -s "$DEST/models/$SPEAKER_MODEL" ]; then
   fetch "$SPEAKER_URL" "$DEST/models/$SPEAKER_MODEL"
 fi
-if [ ! -s "$DEST/models/apex-ct2-int8/model.bin" ]; then
+mkdir -p "$DEST/models/indicconformer"
+for part in hi mr tokens; do
+  file="indicconformer-$part.int8.onnx"; [ "$part" = tokens ] && file="indicconformer-tokens.txt"
+  target="$DEST/models/indicconformer/$file"
+  want_var="IC_SHA_$part"
+  if [ ! -s "$target" ] || ! echo "${!want_var}  $target" | sha256sum -c --status; then
+    free_now=$(df -Pm "$HOME" | awk 'NR==2 {print $4}')
+    [ "$part" = tokens ] || [ "$free_now" -gt 1500 ] || { echo "Only ${free_now} MB free; not downloading $file."; exit 1; }
+    rm -f "$target"
+    fetch "$IC_URL/$file" "$target"
+    echo "${!want_var}  $target" | sha256sum -c --status || { rm -f "$target"; echo "$file damaged; run again."; exit 1; }
+  fi
+done
+# Apex (the earlier Hindi model) is kept only where it's already installed, or with JARVIS_APEX=1.
+if [ "${JARVIS_APEX:-0}" = 1 ] && [ ! -s "$DEST/models/apex-ct2-int8/model.bin" ]; then
   fetch "$APEX_URL" "$DEST/models/apex-ct2-int8.tar.gz"
   fetch "$APEX_URL.sha256" "$DEST/models/apex-ct2-int8.tar.gz.sha256"
   (cd "$DEST/models" && sha256sum -c apex-ct2-int8.tar.gz.sha256) \

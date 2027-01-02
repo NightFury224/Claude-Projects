@@ -19,8 +19,8 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 > 2. Get the code: `git clone -b claude/funny-newton-ouudph https://github.com/NightFury224/Claude-Projects.git
 >    ~/src/Claude-Projects`, or if it's already there: `git -C ~/src/Claude-Projects pull`.
 > 3. Read `~/src/Claude-Projects/jarvis/pi/install.sh` first, then run it as voldemort (no sudo). It copies
->    files to `~/jarvis`, makes a venv, downloads four models once (~1.4 GB: speaker, Whisper small,
->    Hinglish Apex, e5 search), and installs systemd **user** units: `jarvis-server`, `jarvis-transcriber`,
+>    files to `~/jarvis`, makes a venv, downloads the models once (~1.9 GB: speaker, Whisper small,
+>    IndicConformer for Hindi and Marathi, e5 search), and installs systemd **user** units: `jarvis-server`, `jarvis-transcriber`,
 >    and timers for notes, the nightly review (03:15), briefs (07:30, 21:30), a learning drill (08:30),
 >    startup radar (01:30), a paper watch (02:30), prototype builds (04:00), a weekly summary (Sunday) and the
 >    DDP draft (Friday).
