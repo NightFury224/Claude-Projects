@@ -47,7 +47,7 @@ backup_copy() {  # backup_copy SOURCE TARGET
     changed+=("$(basename "$2")")
   fi
 }
-for f in "$SRC"/*.py; do
+for f in "$SRC"/*.py "$SRC"/ui.html; do
   case "$(basename "$f")" in test_*) continue ;; esac
   backup_copy "$f" "$DEST/$(basename "$f")"
 done

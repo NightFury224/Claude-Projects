@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis</title>
+<style>
+:root { --bg:#fbfbfd; --card:#fff; --ink:#1c1c22; --quiet:#6a6a75; --line:#e6e6ee; --accent:#3d5afe; --chip:#eef0ff; }
+@media (prefers-color-scheme: dark) { :root { --bg:#121216; --card:#1c1c22; --ink:#ececf1; --quiet:#9a9aa6; --line:#2c2c35; --chip:#252a4a; } }
+* { box-sizing: border-box; } body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+header { position:sticky; top:0; z-index:2; background:var(--bg); border-bottom:1px solid var(--line); padding:10px 16px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+header h1 { font-size:18px; margin:0 8px 0 0; } nav button { background:none; border:0; color:var(--quiet); font:inherit; padding:6px 8px; border-radius:8px; cursor:pointer; }
+nav button.on { background:var(--chip); color:var(--ink); font-weight:600; } main { max-width:860px; margin:0 auto; padding:16px; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } input, textarea, select { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); }
+input.grow { flex:1; min-width:200px; } button.act { font:inherit; padding:8px 14px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+button.ghost { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); cursor:pointer; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin:10px 0; }
+.ep { border-left:4px solid var(--line); } .t { color:var(--quiet); font-size:13px; } .item { padding:6px 0; border-top:1px dashed var(--line); } .item:first-child { border-top:0; }
+.k-conversation { color:#3d5afe } .k-visit { color:#00897b } .k-payment { color:#e65100 } .k-health { color:#c2185b } .k-note { color:#6d4c41 } .k-laptop { color:#5e35b1 } .k-document { color:#2e7d32 }
+.bar { height:10px; background:var(--accent); border-radius:5px; } .muted { color:var(--quiet); } .hide { display:none; } a { color:var(--accent); cursor:pointer; }
+.line { padding:2px 0; } .me { font-weight:600; } .err { color:#c62828; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Jarvis</h1>
+  <nav id="tabs"></nav>
+</header>
+<main>
+  <section id="login" class="card hide">
+    <p>Paste the token from the Pi (<code>cat ~/.config/jarvis/token</code>). It stays in this browser only.</p>
+    <div class="row"><input id="tok" class="grow" type="password" placeholder="token"><button class="act" onclick="saveTok()">Open</button></div>
+  </section>
+  <section id="view"></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let token = localStorage.getItem("jarvis-token") || "";
+function saveTok() { token = $("#tok").value.trim(); localStorage.setItem("jarvis-token", token); show("day"); }
+async function api(path, body, raw, headers) {
+  const opt = { headers: { Authorization: "Bearer " + token, ...(headers || {}) } };
+  if (body !== undefined || raw !== undefined) { opt.method = "POST"; opt.body = raw !== undefined ? raw : JSON.stringify(body);
+    if (raw === undefined) opt.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(path, opt);
+  if (r.status === 401) { $("#login").classList.remove("hide"); throw new Error("token needed"); }
+  return r.json();
+}
+const fmt = ms => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const day0 = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+let day = day0();
+const TABS = { day: "Today", ask: "Ask", people: "People", money: "Money", library: "Library", places: "Places", ideas: "Ideas & wins", vault: "Vault" };
+$("#tabs").innerHTML = Object.entries(TABS).map(([k, v]) => `<button data-t="${k}" onclick="show('${k}')">${v}</button>`).join("");
+async function show(t) {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  if (!token) { $("#login").classList.remove("hide"); return; }
+  $("#login").classList.add("hide");
+  try { await VIEWS[t](); } catch (e) { $("#view").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+function shift(n) { const d = new Date(day); d.setDate(d.getDate() + n); day = d.toISOString().slice(0, 10); VIEWS.day(); }
+const VIEWS = {
+  async day() {
+    const d = await api(`/timeline?day=${day}`);
+    const eps = d.episodes.map(ep => `<div class="card ep"><div class="t">${fmt(ep.start_ms)}${ep.end_ms > ep.start_ms ? " – " + fmt(ep.end_ms) : ""}</div>` +
+      ep.items.map(i => `<div class="item"><b class="k-${i.type}">${esc(i.title)}</b> <span class="muted">${esc(i.detail)}</span>` +
+        (i.type === "conversation" ? ` <a onclick="openConv(${i.id}, this)">lines</a><div></div>` : "") + `</div>`).join("") + `</div>`).join("");
+    $("#view").innerHTML = `<div class="row"><button class="ghost" onclick="shift(-1)">◀</button><b>${day}</b><button class="ghost" onclick="shift(1)">▶</button>
+      <button class="ghost" onclick="day=day0();VIEWS.day()">Today</button></div>` + (eps || `<p class="muted">Nothing on the timeline for this day.</p>`);
+  },
+  async ask() {
+    $("#view").innerHTML = `<div class="row"><input id="q" class="grow" placeholder="Ask anything about your memory"><button class="act" onclick="ask()">Ask</button></div>
+      <div id="ans"></div>`;
+    $("#q").addEventListener("keydown", e => e.key === "Enter" && ask());
+  },
+  async people() {
+    const d = await api("/people");
+    $("#view").innerHTML = `<div class="card">${d.entities.map(e => `<div class="item"><a onclick="openEntity('${esc(e.name).replace(/'/g, "\\'")}')">${esc(e.name)}</a>
+      <span class="muted">${esc(e.kind)}${e.role ? " · " + esc(e.role) : ""}</span></div>`).join("") || "<p class='muted'>Nobody yet.</p>"}</div><div id="ent"></div>`;
+  },
+  async money() {
+    const d = await api("/money");
+    const max = Math.max(1, ...Object.values(d.by_category));
+    $("#view").innerHTML = `<div class="card"><b>${esc(d.month)}</b>: spent ₹${Math.round(d.spent).toLocaleString("en-IN")}, received ₹${Math.round(d.received).toLocaleString("en-IN")}
+      <span class="muted">(${d.count} transactions, read-only)</span>` +
+      Object.entries(d.by_category).map(([k, v]) => `<div class="item">${esc(k)} ₹${Math.round(v).toLocaleString("en-IN")}<div class="bar" style="width:${100 * v / max}%"></div></div>`).join("") + `</div>` +
+      `<div class="card"><b>Repeating payments</b>${d.subscriptions.map(s => `<div class="item">${esc(s.payee)} ₹${s.amount} every ~${s.every_days} days</div>`).join("") || "<p class='muted'>None found yet.</p>"}</div>` +
+      `<div class="card"><b>Transactions</b>${d.transactions.slice().reverse().map(t => `<div class="item"><span class="t">${new Date(t.ts_ms).toLocaleString()}</span>
+        ${t.direction === "debit" ? "−" : "+"}₹${t.amount} ${esc(t.counterparty || "")} <span class="muted">${esc(t.category)}</span></div>`).join("")}</div>`;
+  },
+  async library() {
+    const d = await api("/library");
+    $("#view").innerHTML = `<div class="card row"><input type="file" id="f"><button class="act" onclick="upload()">Add file</button>
+      <input id="url" class="grow" placeholder="or a link"><button class="ghost" onclick="addLink()">Add link</button></div>` +
+      `<div class="card">${d.documents.map(x => `<div class="item"><b>${esc(x.title)}</b> <span class="muted">${esc(x.kind)} · ${x.pages || 1} p · ${new Date(x.added_ms).toLocaleDateString()}</span>
+        <div class="muted">${esc(x.summary || "")}</div></div>`).join("") || "<p class='muted'>Empty.</p>"}</div>`;
+  },
+  async places() {
+    const d = await api("/places");
+    $("#view").innerHTML = `<div class="card row"><input id="pn" placeholder="name"><input id="plat" placeholder="lat" size="9"><input id="plon" placeholder="lon" size="9">
+      <button class="act" onclick="addPlace()">Add place</button><span class="muted">(or /here NAME on Telegram)</span></div>` +
+      `<div class="card">${d.places.map(p => `<div class="item"><b>${esc(p.name)}</b> <span class="muted">${p.lat.toFixed(5)}, ${p.lon.toFixed(5)} · ${p.radius_m} m</span></div>`).join("") || "<p class='muted'>No places named yet.</p>"}</div>`;
+  },
+  async ideas() {
+    const [i, b] = await Promise.all([api("/ideas"), api("/brag")]);
+    $("#view").innerHTML = `<div class="card"><b>Ideas</b>${i.ideas.map(x => `<div class="item">${x.mentions > 1 ? `<b>${x.mentions}×</b> ` : ""}${esc(x.text)}</div>`).join("") || "<p class='muted'>None yet.</p>"}</div>` +
+      `<div class="card"><b>Brag document</b>${b.brag.slice().reverse().map(x => `<div class="item"><span class="t">${esc(x.day)}</span> ${esc(x.text)}</div>`).join("") || "<p class='muted'>No wins logged yet.</p>"}</div>`;
+  },
+  async vault() {
+    const d = await api("/vault");
+    $("#view").innerHTML = `<p class="muted">IDs and numbers for you only. They are never sent to any model.</p>
+      <div class="card row"><input id="vl" placeholder="label"><input id="vv" class="grow" placeholder="value"><input id="vn" placeholder="note"><button class="act" onclick="addVault()">Add</button></div>
+      <div class="card">${d.vault.map(v => `<div class="item"><b>${esc(v.label)}</b> <span class="vv hide">${esc(v.value)}</span>
+        <a onclick="this.previousElementSibling.classList.toggle('hide')">show</a> <span class="muted">${esc(v.note)}</span>
+        <a onclick="delVault(${v.id})">delete</a></div>`).join("") || "<p class='muted'>Empty.</p>"}</div>`;
+  },
+};
+async function ask() {
+  const q = $("#q").value.trim(); if (!q) return;
+  $("#ans").innerHTML = `<p class="muted">Thinking…</p>`;
+  const d = await api("/ask", { question: q });
+  $("#ans").innerHTML = `<div class="card">${esc(d.answer)}</div>` +
+    d.citations.map(c => `<div class="card"><span class="t">${esc(c.time)} · ${c.source !== "audio" ? "note" : c.speaker === "me" ? "you" : "someone else"}</span><br>“${esc(c.text)}”
+      ${c.has_audio ? `<br><button class="ghost" onclick="play(${c.id}, this)">▶ play</button>` : ""}</div>`).join("") +
+    (d.documents || []).map(x => `<div class="card"><span class="t">${esc(x.title)}, page ${x.page}</span><br>${esc(x.text)}</div>`).join("");
+}
+async function play(id, btn) {
+  const r = await fetch(`/clip?id=${id}`, { headers: { Authorization: "Bearer " + token } });
+  if (!r.ok) { btn.textContent = "audio no longer kept"; return; }
+  new Audio(URL.createObjectURL(await r.blob())).play();
+}
+async function openConv(id, a) {
+  const d = await api(`/conversation?id=${id}`);
+  a.nextElementSibling.innerHTML = d.lines.map(l => `<div class="line ${l.speaker === "me" ? "me" : ""}"><span class="t">${esc(l.time.slice(-5))}</span> ${esc(l.text)}</div>`).join("");
+}
+async function openEntity(name) {
+  const p = await api(`/entity?name=${encodeURIComponent(name)}`);
+  $("#ent").innerHTML = `<div class="card"><b>${esc(p.name)}</b> <span class="muted">${esc(p.kind)}${p.role ? " · " + esc(p.role) : ""}</span>
+    <p>${esc(p.summary || "")}</p>${p.facts.map(f => `<div class="item">${esc(f.statement)}</div>`).join("")}
+    ${p.promises.map(f => `<div class="item">Promise: ${esc(f.statement)}</div>`).join("")}
+    ${p.related.length ? `<p class="muted">Linked with: ${p.related.map(r => esc(r.name)).join(", ")}</p>` : ""}</div>`;
+}
+async function upload() { const f = $("#f").files[0]; if (!f) return; await api("/library", undefined, f, { "X-Filename": f.name }); VIEWS.library(); }
+async function addLink() { await api("/library/link", { url: $("#url").value.trim() }); VIEWS.library(); }
+async function addPlace() { await api("/places", { name: $("#pn").value, lat: parseFloat($("#plat").value), lon: parseFloat($("#plon").value) }); VIEWS.places(); }
+async function addVault() { await api("/vault", { label: $("#vl").value, value: $("#vv").value, note: $("#vn").value }); VIEWS.vault(); }
+async function delVault(id) { if (confirm("Delete this entry?")) { await api("/vault/delete", { id }); VIEWS.vault(); } }
+show("day");
+</script>
+</body>
+</html>

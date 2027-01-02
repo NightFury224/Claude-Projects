@@ -20,6 +20,11 @@ Routes (all need the token):
   GET  /ideas  GET /brag?since=YYYY-MM-DD  GET /reflections?limit=
   GET  /vault  POST /vault {"label","value","note"}  POST /vault/delete {"id"}
                                IDs and numbers for you only: never sent to any model
+  POST /owntracks              location from the OwnTracks app (HTTP mode; password = the token)
+  POST /health  POST /sms  POST /laptop      health days, bank SMS, laptop activity from your devices
+  POST /library (file, header X-Filename)  POST /library/link {"url"}  GET /library
+  GET  /timeline?day=YYYY-MM-DD   GET /money?month=YYYY-MM   GET /places  POST /places {"name","lat","lon"}
+  GET  /ui                     the dashboard (a page; it asks for the token and keeps it in the browser)
 
 Safety:
 - It listens ONLY on this machine's Tailscale address, so only your own devices on the tailnet can
@@ -34,6 +39,7 @@ Run:  python3 receiver.py            (prints the token and address to put in the
 Env:  JARVIS_HOME (~/jarvis) · JARVIS_PORT (8770) · JARVIS_BIND (the Tailscale IPv4 by default)
       JARVIS_MIN_FREE_MB (1500) · JARVIS_TOKEN_FILE (~/.config/jarvis/token)
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -97,6 +103,13 @@ class Receiver(BaseHTTPRequestHandler):
         expected = f"Bearer {self.token}"
         if hmac.compare_digest(given.encode(), expected.encode()):
             return True
+        if given.startswith("Basic "):  # OwnTracks: any username, the token as password
+            try:
+                _, _, password = base64.b64decode(given[6:]).decode().partition(":")
+            except (ValueError, UnicodeDecodeError):
+                password = ""
+            if hmac.compare_digest(password.encode(), self.token.encode()):
+                return True
         self._reply(401, {"ok": False, "error": "bad token"})
         return False
 
@@ -129,8 +142,11 @@ class Receiver(BaseHTTPRequestHandler):
         routes = {"/health": self.health, "/search": self.search, "/conversations": self.list_conversations,
                   "/conversation": self.one_conversation, "/clip": self.clip, "/enrol/status": self.enrol_status,
                   "/entity": self.entity, "/people": self.people, "/ideas": self.ideas, "/brag": self.brag,
-                  "/reflections": self.reflections, "/vault": self.vault_list}
+                  "/reflections": self.reflections, "/vault": self.vault_list, "/timeline": self.timeline_day,
+                  "/money": self.money, "/places": self.places, "/library": self.library_list}
         routes.update(getattr(self, "extra_get", {}))
+        if url.path == "/ui":  # the dashboard page itself holds no data; every call it makes needs the token
+            return self._page()
         if url.path not in routes:
             return self._reply(404, {"ok": False, "error": "not found"})
         if not self._authorised():
@@ -142,7 +158,9 @@ class Receiver(BaseHTTPRequestHandler):
 
     def do_POST(self):
         routes = {"/upload": self.upload, "/ask": self.ask, "/enrol": self.enrol, "/memo": self.memo,
-                  "/forget": self.forget, "/star": self.star, "/vault": self.vault_add, "/vault/delete": self.vault_delete}
+                  "/forget": self.forget, "/star": self.star, "/vault": self.vault_add, "/vault/delete": self.vault_delete,
+                  "/owntracks": self.owntracks, "/health": self.health_in, "/sms": self.sms_in, "/laptop": self.laptop_in,
+                  "/places": self.places_add, "/library": self.library_add, "/library/link": self.library_link}
         routes.update(getattr(self, "extra_post", {}))
         path = urlparse(self.path).path
         if path not in routes:
@@ -355,6 +373,136 @@ class Receiver(BaseHTTPRequestHandler):
         mem.close()
         self._reply(200, {"ok": True, "deleted": n})
 
+    # ------------------------------------------------------------------ M4: the timeline
+    def _page(self):
+        page = Path(__file__).with_name("ui.html")
+        body = page.read_bytes() if page.exists() else b"<p>ui.html missing</p>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _timeline(self):
+        import timeline
+        mem, cfg = self._memory()
+        return timeline, timeline.ensure(mem), cfg
+
+    def _notify(self, text):
+        try:
+            import brief
+            brief.send(text)
+        except Exception as e:  # noqa: BLE001 - a reminder that can't be sent must not break location
+            sys.stderr.write(f"reminder not sent: {e}\n")
+
+    def owntracks(self):
+        tl, mem, _ = self._timeline()
+        try:
+            out = tl.ingest_owntracks(mem, self._json_body(), notify=self._notify)
+        finally:
+            mem.close()
+        body = json.dumps(out).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def health_in(self):
+        tl, mem, _ = self._timeline()
+        n = tl.ingest_health(mem, json.loads(self._body(5_000_000) or b"{}"))
+        mem.close()
+        self._reply(200, {"ok": True, "days": n})
+
+    def sms_in(self):
+        tl, mem, _ = self._timeline()
+        body = json.loads(self._body(5_000_000) or b"{}")
+        n = tl.ingest_sms(mem, body.get("messages", []))
+        mem.close()
+        self._reply(200, {"ok": True, "transactions": n})
+
+    def laptop_in(self):
+        tl, mem, _ = self._timeline()
+        body = json.loads(self._body(20_000_000) or b"{}")
+        n = tl.ingest_laptop(mem, body.get("events", []))
+        mem.close()
+        self._reply(200, {"ok": True, "hours": n})
+
+    def timeline_day(self, q):
+        from datetime import datetime, timedelta
+        from common import tz
+        tl, mem, cfg = self._timeline()
+        day = q.get("day") or datetime.now(tz(cfg)).strftime("%Y-%m-%d")
+        start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=tz(cfg))
+        lo, hi = int(start.timestamp() * 1000), int((start + timedelta(days=1)).timestamp() * 1000)
+        items = tl.day_items(mem, lo, hi, cfg)
+        mem.close()
+        self._reply(200, {"ok": True, "day": day, "items": items, "episodes": tl.episodes(items)})
+
+    def money(self, q):
+        from datetime import datetime
+        from common import tz
+        tl, mem, cfg = self._timeline()
+        month = q.get("month") or datetime.now(tz(cfg)).strftime("%Y-%m")
+        y, m = map(int, month.split("-"))
+        lo = int(datetime(y, m, 1, tzinfo=tz(cfg)).timestamp() * 1000)
+        hi = int(datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=tz(cfg)).timestamp() * 1000)
+        out = {"month": month, **tl.money_summary(mem, lo, hi), "subscriptions": tl.subscriptions(mem)}
+        mem.close()
+        self._reply(200, {"ok": True, **out})
+
+    def places(self, q):
+        tl, mem, _ = self._timeline()
+        rows = [dict(r) for r in mem.db.execute("SELECT * FROM places ORDER BY name")]
+        mem.close()
+        self._reply(200, {"ok": True, "places": rows})
+
+    def places_add(self):
+        body = self._json_body()
+        tl, mem, _ = self._timeline()
+        try:
+            pid = tl.name_place(mem, str(body["name"]), body.get("lat"), body.get("lon"), float(body.get("radius_m", 150)))
+        finally:
+            mem.close()
+        self._reply(200, {"ok": True, "id": pid})
+
+    def library_add(self):
+        import library
+        import tempfile
+        name = re.sub(r"[^\w.\- ]+", "_", self.headers.get("X-Filename", "document"))[:120]
+        data = self._body()
+        if not data:
+            return self._reply(400, {"ok": False, "error": "no file"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            mem, _ = self._memory()
+            try:
+                doc = library.add_file(mem, path, name, self.headers.get("X-Collection"))
+            finally:
+                mem.close()
+        self._reply(200, {"ok": True, "id": doc})
+
+    def library_link(self):
+        import library
+        url = str(self._json_body().get("url", ""))
+        mem, _ = self._memory()
+        try:
+            doc = library.add_link(mem, url)
+        except (ValueError, OSError) as e:
+            return self._reply(400, {"ok": False, "error": str(e)})
+        finally:
+            mem.close()
+        self._reply(200, {"ok": True, "id": doc})
+
+    def library_list(self, q):
+        import library
+        mem, _ = self._memory()
+        rows = library.documents(library.ensure(mem))
+        mem.close()
+        self._reply(200, {"ok": True, "documents": rows})
+
     # ------------------------------------------------------------------ upload
     def upload(self):
         start = self.headers.get("X-Start-Ms", "")
@@ -403,7 +551,8 @@ def make_server(bind, port, token, inbox, min_free_bytes, home=None):
 def main():
     home = Path(os.environ.get("JARVIS_HOME", Path.home() / "jarvis"))
     port = int(os.environ.get("JARVIS_PORT", "8770"))
-    token_file = Path(os.environ.get("JARVIS_TOKEN_FILE", Path.home() / ".config" / "jarvis" / "token"))
+    from common import SECRETS
+    token_file = Path(os.environ.get("JARVIS_TOKEN_FILE", SECRETS / "token"))
     token = load_token(token_file)
     bind = os.environ.get("JARVIS_BIND") or tailscale_ip()
     if not bind:

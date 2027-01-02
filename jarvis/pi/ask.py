@@ -86,9 +86,14 @@ def gather(mem, question, cfg=None, emb=None):
              "core": brain.core_profile(mem)}
     try:
         import timeline
-        extra["context"] = timeline.context_for(mem, [r["start_ms"] for r in hits[:8]], cfg)
+        extra["context"] = timeline.context_for(timeline.ensure(mem), [r["start_ms"] for r in hits[:8]], cfg)
     except Exception:  # noqa: BLE001 - the timeline (M4) is optional
         extra["context"] = []
+    try:
+        import library
+        extra["docs"] = library.search(library.ensure(mem), question, emb, limit=5)
+    except Exception:  # noqa: BLE001
+        extra["docs"] = []
     return lines, facts, summaries, words, extra
 
 
@@ -108,6 +113,8 @@ def _render(lines, facts, summaries, cfg, extra=None):
         out.append(f"[H{h['id']}] how-to: {h['title']}: {h['steps']}")
     for c in extra.get("context", []):
         out.append(f"[X] {c}")
+    for d in extra.get("docs", []):
+        out.append(f"[D{d['id']}] from your library, \"{d['title']}\" page {d['page']}: {d['text']}")
     for f in facts:
         period = f"since {stamp(f['valid_from_ms'], cfg)}" if f.get("valid_from_ms") else ""
         if f.get("valid_to_ms"):
@@ -131,7 +138,7 @@ automatically, so words can be wrong; Hindi and English are mixed), notes they s
 learned earlier. Lines marked "you" are the owner speaking.
 
 Answer the question using only this material, in the second person ("you told Ravi..."). Cite the
-moments you rely on with their ids, like [#123], [F4] or [P2]. If the material does not answer it, say
+moments you rely on with their ids, like [#123], [F4], [P2] or [D7] (a library page). If the material does not answer it, say
 plainly that it isn't in your memory. Two to five sentences. Times are India time. Now: {now}.
 
 QUESTION: {question}
@@ -153,7 +160,8 @@ def answer(mem, question, cfg=None, emb=None):
             emb = None
     lines, facts, summaries, words, extra = gather(mem, question, cfg, emb)
     by_id = {r["id"]: r for r in lines}
-    if not lines and not facts and not summaries and not extra["pages"] and not extra["reflections"]:
+    if not lines and not facts and not summaries and not extra["pages"] and not extra["reflections"] \
+            and not extra.get("docs"):
         return {"answer": "I don't have anything about that in memory yet.", "citations": [], "window": words}
     prompt = PROMPT.format(now=stamp(now_ms(), cfg), question=question,
                            material=_render(lines, facts, summaries, cfg, extra))
@@ -171,7 +179,15 @@ def answer(mem, question, cfg=None, emb=None):
         row = by_id.get(cid) or mem.segment(cid)
         if row:
             citations.append(cite(mem, row, cfg))
-    return {"answer": text, "citations": citations, "window": words, **({"error": error} if error else {})}
+    text = re.sub(r"\s*\[X\]", "", text)   # place/payment context is internal, not a citation
+    doc_ids = [int(x) for x in re.findall(r"\[D(\d+)\]", text)]
+    if error is None:
+        doc_ids += [int(str(x)[1:]) for x in reply.get("cited", []) if re.fullmatch(r"D\d+", str(x))]
+    docs_by_id = {d["id"]: d for d in extra.get("docs", [])}
+    documents = [{"id": i, "title": docs_by_id[i]["title"], "page": docs_by_id[i]["page"], "text": docs_by_id[i]["text"][:300]}
+                 for i in dict.fromkeys(doc_ids) if i in docs_by_id]
+    return {"answer": text, "citations": citations, "documents": documents, "window": words,
+            **({"error": error} if error else {})}
 
 
 def cite(mem, row, cfg=None):

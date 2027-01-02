@@ -19,6 +19,9 @@ Messages:
   /who NAME · /people [role] · /crm     people pages; your founder CRM (mentors, investors, co-founders...)
   /star [N]                 mark the last N minutes (default 5) as important
   /ideas · /brag [TEXT] · /howto TOPIC  ideas you keep coming back to; your wins; how-tos
+  /here NAME · /where PLACE · /remind at PLACE: TEXT   name where you are; last visit; reminders on arrival
+  /money [YYYY-MM] · /subs  the month's spending (read-only); subscriptions found
+  a document or a bare link  saved to your library
 Approvals: approve_hook.py (a Claude Code hook) drops requests in ~/jarvis/approvals/; they arrive
 here with Allow / Deny buttons, and only your taps count.
 
@@ -44,7 +47,8 @@ HELP = ("I'm Jarvis. Ask me anything about what you've said or heard, and I'll a
         "/remember TEXT — save a note (or send a voice note)\n/search WORDS — find moments\n"
         "/today — today's conversations\n/promises — open promises\n/forget N — delete the last N minutes\n"
         "/status — how the Pi is doing\n/who NAME — a person's page · /people · /crm\n"
-        "/star — mark the last 5 minutes as important\n/ideas · /brag [text] · /howto TOPIC")
+        "/star — mark the last 5 minutes as important\n/ideas · /brag [text] · /howto TOPIC\n"
+        "/here NAME · /where PLACE · /remind at PLACE: TEXT\n/money · /subs\nSend a document or a link to save it")
 
 
 def log(*parts):
@@ -144,6 +148,10 @@ class Bot:
             return  # strangers and groups get nothing, not even an error
         if m.get("voice") or m.get("audio"):
             return self.save_memo(chat["id"], (m.get("voice") or m.get("audio"))["file_id"])
+        if m.get("document"):
+            return self.save_document(chat["id"], m["document"])
+        if re.fullmatch(r"https?://\S+", text):
+            return self.save_link(chat["id"], text)
         if not text:
             return
         cmd, _, rest = text.partition(" ")
@@ -169,6 +177,8 @@ class Bot:
             self.brain_command(chat["id"], cmd, rest.strip())
         elif cmd == "/exam":
             self.exam_command(chat["id"], rest.strip())
+        elif cmd in ("/here", "/where", "/remind", "/money", "/subs"):
+            self.timeline_command(chat["id"], cmd, rest.strip())
         else:
             threading.Thread(target=self.answer, args=(chat["id"], text), daemon=True).start()
 
@@ -278,6 +288,86 @@ class Bot:
 
     def status(self, chat):
         self.send(chat, describe(self.home, self.cfg))
+
+    def save_document(self, chat, doc):
+        import library
+        import tempfile
+        if doc.get("file_size", 0) > 20_000_000:
+            return self.send(chat, "That file is over Telegram's 20 MB bot limit; share it from the app instead.")
+        data = self.tg.download(doc["file_id"])
+        name = re.sub(r"[^\w.\- ]+", "_", doc.get("file_name") or "document")[:120]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            mem = self.memory()
+            try:
+                did = library.add_file(mem, path, name)
+                pages = mem.db.execute("SELECT pages FROM documents WHERE id=?", (did,)).fetchone()[0]
+            finally:
+                mem.close()
+        self.send(chat, f"Saved {name} to your library ({pages} page{'s' if pages != 1 else ''}). Ask me about it any time.")
+
+    def save_link(self, chat, url):
+        import library
+        mem = self.memory()
+        try:
+            did = library.add_link(mem, url)
+            title = mem.db.execute("SELECT title FROM documents WHERE id=?", (did,)).fetchone()[0]
+            self.send(chat, f"Saved to your library: {title}")
+        except (ValueError, OSError) as e:
+            self.send(chat, f"Couldn't save that link: {e}")
+        finally:
+            mem.close()
+
+    def timeline_command(self, chat, cmd, arg):
+        import timeline
+        from datetime import datetime
+        from common import tz
+        mem = timeline.ensure(self.memory())
+        try:
+            if cmd == "/here":
+                if not arg:
+                    return self.send(chat, "Name this place: /here NAME")
+                try:
+                    timeline.name_place(mem, arg)
+                except ValueError as e:
+                    return self.send(chat, f"{e}. Is OwnTracks sending your location to the Pi?")
+                return self.send(chat, f"Named this place \"{arg}\".")
+            if cmd == "/where":
+                place, visit = timeline.last_visit(mem, arg) if arg else (None, None)
+                if not place:
+                    return self.send(chat, "Which place? /where NAME (name places with /here).")
+                if not visit:
+                    return self.send(chat, f"No visit to {place['name']} recorded yet.")
+                mins = (visit["end_ms"] - visit["start_ms"]) // 60_000
+                return self.send(chat, f"Last at {place['name']}: {stamp(visit['start_ms'], self.cfg)}, for {mins} min.")
+            if cmd == "/remind":
+                m = re.match(r"(?i)at\s+(.+?)\s*:\s*(.+)", arg)
+                if not m:
+                    return self.send(chat, "Usage: /remind at PLACE: TEXT")
+                try:
+                    place = timeline.remind_at(mem, m.group(1), m.group(2))
+                except ValueError as e:
+                    return self.send(chat, str(e))
+                return self.send(chat, f"I'll remind you when you get to {place['name']}.")
+            if cmd == "/money":
+                month = arg or datetime.now(tz(self.cfg)).strftime("%Y-%m")
+                y, mo = map(int, month.split("-"))
+                lo = int(datetime(y, mo, 1, tzinfo=tz(self.cfg)).timestamp() * 1000)
+                hi = int(datetime(y + (mo == 12), mo % 12 + 1, 1, tzinfo=tz(self.cfg)).timestamp() * 1000)
+                s = timeline.money_summary(mem, lo, hi)
+                if not s["count"]:
+                    return self.send(chat, f"No bank messages recorded for {month}.")
+                out = [f"{month}: spent ₹{s['spent']:,.0f}, received ₹{s['received']:,.0f} ({s['count']} transactions)"]
+                out += [f"• {k}: ₹{v:,.0f}" for k, v in list(s["by_category"].items())[:8]]
+                out += ["Top payees:"] + [f"• {k}: ₹{v:,.0f}" for k, v in s["top_payees"][:5]]
+                return self.send(chat, "\n".join(out))
+            if cmd == "/subs":
+                subs = timeline.subscriptions(mem)
+                return self.send(chat, "\n".join(f"• {s['payee']}: ₹{s['amount']:,.0f} every ~{s['every_days']} days"
+                                                  for s in subs) or "No repeating payments found yet.")
+        finally:
+            mem.close()
 
     def exam_command(self, chat, arg):
         import exam
