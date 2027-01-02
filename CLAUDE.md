@@ -100,6 +100,13 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
   Apex: ~4% spelling-independent errors on Hindi vs 43% for `small`, ~10x faster. Tara is best on Hindi
   (1.9%) but ~6x slower: a later laptop/hosted "better pass", not the Pi.
 - Whisper-style decoders stop at ~440 tokens; Devanagari uses several per word, so feed them <=12 s pieces.
+- Plan (Claude Doc "Jarvis build plan", updated 2 Jan 2027): next are M3 Brain 2 (hybrid search with
+  multilingual-e5-small + sqlite-vec, memory types, nightly reflection, people pages, a personal memory exam),
+  M4 life timeline (location via OwnTracks, health via Health Connect, money from bank SMS/statements —
+  read-only, notes/PDFs, laptop, voice notes, Glass Bridge), M5 DDP and career (Accenture, startup),
+  M6 Hands (five levels: notice / prepare / act after a tap / act within a rule / never), M7 voice and
+  wearables, M8 robotics. Classroom builds are parked. **Don't publish the stack** (no open-sourcing, no
+  public repo of Jarvis) until the user says so. Money is never moved by Jarvis.
 - Tests: `cd jarvis/pi && python3 test_memory.py && NO_PROXY=127.0.0.1 python3 test_receiver.py &&
   NO_PROXY=127.0.0.1 python3 test_ask.py && python3 test_mcp.py && NO_PROXY=127.0.0.1 python3
   test_telegram.py`; `test_transcriber.py` needs faster-whisper, sherpa-onnx, the speaker model and audio.
