@@ -107,6 +107,17 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
   M6 Hands (five levels: notice / prepare / act after a tap / act within a rule / never), M7 voice and
   wearables, M8 robotics. Classroom builds are parked. **Don't publish the stack** (no open-sourcing, no
   public repo of Jarvis) until the user says so. Money is never moved by Jarvis.
+- Built 2 Jan 2027: M3 (`brain.py`, `embed.py`, `reflect.py`, `brief.py`, `exam.py`), M4 (`timeline.py`,
+  `library.py`, `ui.html`, app HealthSync/SmsSync/ShareActivity) and the approved Beyond items (`life.py`,
+  `research.py`). Keep: the **vault never reaches a model** (no prompt, MCP tool or Telegram path reads it);
+  OTP SMS are refused on the phone and on the Pi; Health Connect uses the framework API (Android 14+) so the
+  app stays library-free; OwnTracks authenticates with Basic auth, password = token.
+- Headless Claude Code with file tools: use **`Write(*)`/`Edit(*)`/`Read(*)`** in `--allowedTools`, never
+  bare `Write` — bare names pre-approve paths outside the working folder (verified: a bare-`Write` build
+  wrote to /tmp; the scoped one was refused outside). sqlite-vec makes an internal table named `chunks`,
+  so the library's table is `library_chunks`.
+- Tests: `cd jarvis/pi && python3 test_memory.py && python3 test_brain.py && python3 test_timeline.py &&
+  NO_PROXY=127.0.0.1 python3 test_life.py` plus the earlier ones below.
 - Tests: `cd jarvis/pi && python3 test_memory.py && NO_PROXY=127.0.0.1 python3 test_receiver.py &&
   NO_PROXY=127.0.0.1 python3 test_ask.py && python3 test_mcp.py && NO_PROXY=127.0.0.1 python3
   test_telegram.py`; `test_transcriber.py` needs faster-whisper, sherpa-onnx, the speaker model and audio.

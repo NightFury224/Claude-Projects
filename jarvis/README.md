@@ -3,8 +3,8 @@
 A personal memory assistant. Your phone listens, the Pi stores and transcribes, and later you can ask
 questions about past conversations.
 
-**Built:** milestones M0 to M2 of the plan. Tested in the cloud, including real speech and real Claude
-Code; **not yet run on the Pi or your phone**.
+**Built:** milestones M0 to M4 of the plan and the approved Beyond builds. Tested in the cloud, including
+real speech and real Claude Code; **not yet run on the Pi or your phone**.
 
 1. **Capture**: the phone app records in 5-minute chunks and uploads them to the Pi over Tailscale.
 2. **Transcripts**: the Pi skips silence, tells your voice from others, transcribes English and Hindi,
@@ -13,6 +13,12 @@ Code; **not yet run on the Pi or your phone**.
 4. **Ask**: from the app, Telegram, or any Claude chat on the Pi (MCP). Answers cite the moments they
    use, and you can replay them.
 5. **Approvals**: a Pi chat's permission request can arrive on your phone with Allow / Deny.
+6. **Brain 2** (M3): search by meaning in any script, people/places/projects pages, a vault that no model
+   ever sees, nightly reflection at 03:15, morning and evening briefs, and a weekly memory exam.
+7. **Life timeline** (M4): places (OwnTracks), health (Health Connect), money from bank SMS (read-only),
+   a library of PDFs, notes and links, laptop activity, all on one day view at `http://<pi>:8770/ui`.
+8. **Beyond**: DDP lab journal and weekly draft, AI & Data drills, brag document, idea journal, startup
+   radar, interview copilot, prototype factory, founder CRM, Accenture joining checklist.
 
 Speech engines (see `BAKEOFF.md`): Whisper `small` for English, and Whisper-Hindi2Hinglish-Apex for Hindi
 and mixed speech, which writes Hindi in Latin letters ("main kal lab mein tha"). On test audio in the
@@ -116,6 +122,41 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 - **Approvals on your phone**: the hook snippet at the top of `pi/approve_hook.py`, in one session's
   `.claude/settings.local.json`. No answer in 5 minutes means the normal prompt decides, never yes.
 
+## 4. Your life on the timeline
+
+- **Dashboard**: open `http://pi5.tail6fb6c6.ts.net:8770/ui` on any tailnet device and paste the token once.
+- **Location**: install [OwnTracks](https://owntracks.org/) (the F-Droid / GitHub build has no Google
+  services). Preferences → Connection: Mode **HTTP**, URL `http://pi5.tail6fb6c6.ts.net:8770/owntracks`,
+  Identification: any username, **password = the Pi's token**. Then `/here Thermal lab` names where you are,
+  `/remind at Thermal lab: collect the sample` fires when you next arrive, `/where Thermal lab` says when
+  you were last there. To bring in your past: `python3 -c "import json, timeline, memory; ..."` — or ask the
+  Pi chat to run `timeline.import_google_timeline` on your Google Maps Timeline export.
+- **Health**: app → Life timeline → Allow health data (Android 14+), turn the switch on, Save.
+- **Money**: app → Allow bank SMS, turn Money memory on, Save. Only bank-style senders with an amount and a
+  debit or credit leave the phone; OTP messages never do. `/money`, `/subs`, or the dashboard's Money tab.
+- **Library**: Share → Jarvis from any app (links, PDFs, images, documents), or send a file or link to the
+  Telegram bot. Answers cite the page.
+- **Laptop**: `laptop_events` accepts `POST /laptop {"events": [{"ts_ms", "app", "window", "text"}]}`; a
+  Windows sender for screenpipe is the next step.
+
+## 5. Telegram commands
+
+| Command | What it does |
+|---|---|
+| any question · voice note · `/search` · `/today` | answers from memory; memos; search; today's conversations |
+| `/remember` · `/forget N` · `/star [N]` | save a note; delete the last N minutes; mark the last N minutes important |
+| `/who NAME` · `/people [role]` · `/crm` | a person's page; everyone; mentors, investors, co-founders, customers |
+| `/promises` · `/ideas` · `/brag [TEXT]` · `/howto TOPIC` | open promises; recurring ideas; your wins; how-tos |
+| `/here` · `/where` · `/remind at PLACE: TEXT` · `/money` · `/subs` | places, arrival reminders, spending |
+| `/lab TEXT` · `/ddp` | DDP lab journal; draft this week's update for your guide |
+| `/learn` (reply to grade) · `/learn topics add X` | AI & Data drills with spaced repetition |
+| `/radar add TOPIC` · `/radar now TOPIC` | startup radar: overnight web research into your library |
+| `/interview start [NAME]` · `/interview stop` · `/board` | interview copilot and problem board (ask for consent first) |
+| `/build IDEA` · `/builds` | prototype factory: built overnight, private `/p/...` link |
+| `/joining [add ITEM / done N / date YYYY-MM-DD]` · `/exam add Q \| A` · `/status` | checklist; memory exam; Pi status |
+
+Voice notes that start with **brag**, **idea** or **lab** are filed there automatically.
+
 ## Known limits of this first version
 
 - **A ~0.3 s gap every 5 minutes**, when one chunk ends and the next starts. Rarely clips a word.
@@ -145,6 +186,10 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 | `pi/mcp_server.py` | Your memory for Claude chats on the Pi (MCP over stdio). |
 | `pi/telegram_bot.py`, `pi/approve_hook.py` | Telegram front door; phone approvals for Claude Code. |
 | `pi/common.py` | Paths and settings (defaults, `~/jarvis/config.json` overrides). |
+| `pi/brain.py`, `pi/embed.py` | Brain 2: memory types, pages, vault, search by meaning (e5 + sqlite-vec). |
+| `pi/reflect.py`, `pi/brief.py`, `pi/exam.py` | Nightly reflection, briefs and drills on Telegram, the memory exam. |
+| `pi/timeline.py`, `pi/library.py`, `pi/ui.html` | Places, health, money, laptop; the library; the dashboard. |
+| `pi/life.py`, `pi/research.py` | DDP journal, drills, interviews, prototypes, joining; radar and builds. |
 | `BAKEOFF.md` | How the speech models were chosen, with results. |
 | `pi/systemd/` | The user units. |
 | `pi/test_*.py` | Tests. Stdlib ones: `python3 test_memory.py` etc.; `test_transcriber.py` needs the venv and audio. |
