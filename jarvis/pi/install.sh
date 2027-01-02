@@ -25,6 +25,21 @@ APEX_URL="https://github.com/NightFury224/Claude-Projects/releases/download/jarv
 E5_URL="https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+# fetch URL FILE: download with resume, retrying any error (some networks drop GitHub's file
+# server often: TLS errors and timeouts). Writes FILE only when the download is complete.
+fetch() {
+  local url="$1" out="$2" try
+  for try in $(seq 1 30); do
+    if curl -fL --connect-timeout 20 --retry 3 --retry-all-errors --retry-delay 2 -C - -o "$out.part" "$url"; then
+      mv "$out.part" "$out"
+      return 0
+    fi
+    echo "  download interrupted (try $try of 30); resuming in 5 s..."
+    sleep 5
+  done
+  echo "Couldn't download $url after 30 tries. Run install.sh again later; it resumes."
+  return 1
+}
 [ "$(id -u)" -ne 0 ] || { echo "Run this as your normal user, not root."; exit 1; }
 for tool in python3 ffmpeg tailscale; do
   command -v "$tool" >/dev/null || { echo "Missing: $tool"; exit 1; }
@@ -65,20 +80,20 @@ say "2/5  Python packages in $DEST/venv (faster-whisper, sherpa-onnx; ~100 MB, r
 say "3/5  Models (speaker 29 MB, Whisper small ~480 MB, Hinglish Apex ~780 MB, meaning 120 MB; once)"
 mkdir -p "$DEST/models"
 if [ ! -s "$DEST/models/$SPEAKER_MODEL" ]; then
-  curl -fL --retry 3 -o "$DEST/models/$SPEAKER_MODEL.part" "$SPEAKER_URL"
-  mv "$DEST/models/$SPEAKER_MODEL.part" "$DEST/models/$SPEAKER_MODEL"
+  fetch "$SPEAKER_URL" "$DEST/models/$SPEAKER_MODEL"
 fi
 if [ ! -s "$DEST/models/apex-ct2-int8/model.bin" ]; then
-  curl -fL --retry 3 -o "$DEST/models/apex-ct2-int8.tar.gz" "$APEX_URL"
-  curl -fsL --retry 3 -o "$DEST/models/apex-ct2-int8.tar.gz.sha256" "$APEX_URL.sha256"
-  (cd "$DEST/models" && sha256sum -c apex-ct2-int8.tar.gz.sha256) || { echo "Apex download damaged; run again."; exit 1; }
+  fetch "$APEX_URL" "$DEST/models/apex-ct2-int8.tar.gz"
+  fetch "$APEX_URL.sha256" "$DEST/models/apex-ct2-int8.tar.gz.sha256"
+  (cd "$DEST/models" && sha256sum -c apex-ct2-int8.tar.gz.sha256) \
+    || { rm -f "$DEST/models/apex-ct2-int8.tar.gz"; echo "Apex download damaged; run again."; exit 1; }
   tar -xzf "$DEST/models/apex-ct2-int8.tar.gz" -C "$DEST/models"
   rm -f "$DEST/models/apex-ct2-int8.tar.gz" "$DEST/models/apex-ct2-int8.tar.gz.sha256"
 fi
 mkdir -p "$DEST/models/e5-small"
 for f in onnx/model_quantized.onnx tokenizer.json; do
   target="$DEST/models/e5-small/$(basename "$f")"
-  [ -s "$target" ] || { curl -fL --retry 3 -o "$target.part" "$E5_URL/$f" && mv "$target.part" "$target"; }
+  [ -s "$target" ] || fetch "$E5_URL/$f" "$target"
 done
 "$DEST/venv/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("small", device="cpu", compute_type="int8")' \
   2>&1 | grep -v -i warn || true
