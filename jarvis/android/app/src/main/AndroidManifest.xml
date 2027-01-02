@@ -12,6 +12,14 @@
     <!-- Phone hand: alarms and timers you ask for, and Do Not Disturb once you allow it. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Wearables (pendant and glasses) over Bluetooth LE. Not used for location. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <!-- Life timeline, each off until turned on in the app -->
     <!-- READ_SMS is only in the "sms" version (src/sms/AndroidManifest.xml): Play Protect blocks sideloaded
          apps that ask for it. -->
@@ -73,6 +81,12 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.*" />
             </intent-filter>
         </activity>
+
+        <!-- Pendant audio and glasses photos over Bluetooth, with its own notification and Disconnect. -->
+        <service
+            android:name=".WearableService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Records only while it is a foreground service with its notification showing. -->
         <service

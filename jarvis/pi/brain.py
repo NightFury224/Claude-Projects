@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS reflections(id INTEGER PRIMARY KEY, day TEXT, kind TE
 CREATE TABLE IF NOT EXISTS cards(id INTEGER PRIMARY KEY, day TEXT, kind TEXT, title TEXT, body TEXT, cites TEXT,
   created_ms INTEGER, sent_ms INTEGER, feedback INTEGER);
 CREATE TABLE IF NOT EXISTS stars(segment_id INTEGER PRIMARY KEY, at_ms INTEGER);
+CREATE TABLE IF NOT EXISTS bookmarks(id INTEGER PRIMARY KEY, start_ms INTEGER, end_ms INTEGER, created_ms INTEGER);
 CREATE TABLE IF NOT EXISTS ideas(id INTEGER PRIMARY KEY, text TEXT, first_ms INTEGER, last_ms INTEGER,
   mentions INTEGER DEFAULT 1, conversations TEXT DEFAULT '[]', status TEXT DEFAULT 'open');
 CREATE TABLE IF NOT EXISTS brag(id INTEGER PRIMARY KEY, day TEXT, text TEXT, source TEXT, created_ms INTEGER);
@@ -360,11 +361,28 @@ def star(mem, segment_ids):
 
 
 def star_recent(mem, minutes=5):
-    """Star everything said in the last few minutes ("that was important")."""
+    """Star everything said in the last few minutes ("that was important"). The moment is also kept as a
+    bookmark, because audio from the pendant or phone is often transcribed minutes later: apply_bookmarks
+    stars those lines when they arrive."""
     ensure(mem)
     since = now() - minutes * 60_000
+    with mem.db:
+        mem.db.execute("INSERT INTO bookmarks(start_ms, end_ms, created_ms) VALUES (?,?,?)", (since, now(), now()))
     ids = [r[0] for r in mem.db.execute("SELECT id FROM segments WHERE end_ms >= ?", (since,))]
     return star(mem, ids)
+
+
+def apply_bookmarks(mem, days=2):
+    """Lines transcribed after their moment was bookmarked get their star now."""
+    ensure(mem)
+    n = 0
+    for b in mem.db.execute("SELECT start_ms, end_ms FROM bookmarks WHERE created_ms >= ?",
+                            (now() - days * 86_400_000,)).fetchall():
+        ids = [r[0] for r in mem.db.execute("SELECT id FROM segments WHERE end_ms >= ? AND start_ms <= ? AND id NOT IN "
+                                            "(SELECT segment_id FROM stars)", (b[0], b[1]))]
+        if ids:
+            n += star(mem, ids)
+    return n
 
 
 def set_importance(mem, conversation_id, importance):

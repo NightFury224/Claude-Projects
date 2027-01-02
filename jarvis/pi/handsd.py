@@ -29,6 +29,19 @@ def tick(mem, cfg, send):
             out += job() or []
         except Exception as e:  # noqa: BLE001 - one hand failing doesn't stop the others
             hands.log(mem, None, "tick failed", f"{name}: {type(e).__name__}: {e}")
+    day = time.strftime("%Y-%m-%d")
+    if hands._state(mem, "photos:last_day") != day:        # once a day: old photos go
+        hands._set_state(mem, "photos:last_day", day)
+        try:
+            import photos
+            photos.cleanup(photos.ensure(mem), cfg)
+        except Exception as e:  # noqa: BLE001
+            hands.log(mem, None, "tick failed", f"photos: {e}")
+    try:
+        import photos
+        photos.describe_pending(photos.ensure(mem), cfg)   # only if you turned descriptions on
+    except Exception as e:  # noqa: BLE001
+        hands.log(mem, None, "tick failed", f"photo descriptions: {e}")
     last = hands._state(mem, "mail:last_run", 0)
     if time.time() - last >= MAIL_EVERY_S:
         hands._set_state(mem, "mail:last_run", time.time())

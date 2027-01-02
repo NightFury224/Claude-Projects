@@ -187,11 +187,13 @@ class RecorderService : Service() {
             val quiet = settings.inQuietHours()
             when {
                 recorder != null && quiet -> stopChunk()
+                recorder != null && WearableService.streaming() -> stopChunk()   // the pendant hears you better
                 recorder != null && System.currentTimeMillis() - chunkStart >= CHUNK_MS -> {
                     stopChunk()
                     startChunk()
                 }
-                recorder == null && settings.wantRecording && !settings.manualPause && !quiet -> startChunk()
+                recorder == null && settings.wantRecording && !settings.manualPause && !quiet &&
+                    !WearableService.streaming() -> startChunk()
             }
             refresh()
             main.postDelayed(this, TICK_MS)

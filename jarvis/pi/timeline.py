@@ -480,6 +480,13 @@ def day_items(mem, since_ms, until_ms, cfg=None):
         items.append({"type": "health", "id": h["day"], "start_ms": when, "end_ms": when, "title": "Health",
                       "detail": ", ".join(bits)})
     try:
+        import photos
+        for p in photos.between(photos.ensure(mem), since_ms, until_ms):
+            items.append({"type": "photo", "id": p["id"], "start_ms": p["ts_ms"], "end_ms": p["ts_ms"],
+                          "title": "Photo", "detail": (p.get("caption") or p.get("text") or "")[:120]})
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         import library
         for d in library.documents(mem, since_ms, until_ms):
             items.append({"type": "document", "id": d["id"], "start_ms": d["added_ms"], "end_ms": d["added_ms"],

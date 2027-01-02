@@ -127,8 +127,19 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
   OpenAlex (no keys). Chapter drafts use only the owner's notes and cite only papers in the library; they say
   to rewrite and follow the department's rules on AI assistance: keep that. The joining copilot reads only
   documents the owner saves to Jarvis, never Accenture's systems.
+- Built 2 Jan 2027: M6 hands (`hands.py` framework + `everyday`, `workhands`, `mailhand`, `calhand`, `devices`,
+  `rules`, `handsd`; app PhoneHands; `jarvis/laptop`) and M7 (`desk.py`, `photos.py`, app WearableService + Adpcm,
+  `jarvis/wearables` firmware). Keep: levels notice/prepare/tap/rule and the **Never** list enforced in
+  `hands.check_never` (pay/transfer/trade/sign/submit, Accenture system links, net banking); acts wait for a
+  Telegram tap unless a rule at trust 4 allows them; a new rule is a dry run for 7 days; messages/mail have a
+  30 s undo; mail to work addresses is only drafted; the code agent uses a git worktree and Write(*)-scoped
+  tools, applying only after a tap, never committing; phone actions that open apps go through a tapped
+  notification; wearables record only when the app's switch allows (quiet hours, Pause) and their LEDs show
+  it; photo descriptions by Claude are opt-in; the laptop companion never reads banking/password/UPI apps.
 - Tests: `cd jarvis/pi && python3 test_memory.py && python3 test_brain.py && python3 test_timeline.py &&
-  NO_PROXY=127.0.0.1 python3 test_life.py && NO_PROXY=127.0.0.1 python3 test_m5.py` plus the earlier ones below.
+  NO_PROXY=127.0.0.1 python3 test_life.py && NO_PROXY=127.0.0.1 python3 test_m5.py && NO_PROXY=127.0.0.1 python3
+  test_hands.py && NO_PROXY=127.0.0.1 python3 test_wearables.py && python3 test_engines.py && python3 test_desk.py`
+  plus the earlier ones below; `jarvis/laptop/test_laptop.py` for the laptop companion.
 - Tests: `cd jarvis/pi && python3 test_memory.py && NO_PROXY=127.0.0.1 python3 test_receiver.py &&
   NO_PROXY=127.0.0.1 python3 test_ask.py && python3 test_mcp.py && NO_PROXY=127.0.0.1 python3
   test_telegram.py`; `test_transcriber.py` needs faster-whisper, sherpa-onnx, the speaker model and audio.

@@ -63,7 +63,8 @@ const VIEWS = {
     const d = await api(`/timeline?day=${day}`);
     const eps = d.episodes.map(ep => `<div class="card ep"><div class="t">${fmt(ep.start_ms)}${ep.end_ms > ep.start_ms ? " – " + fmt(ep.end_ms) : ""}</div>` +
       ep.items.map(i => `<div class="item"><b class="k-${i.type}">${esc(i.title)}</b> <span class="muted">${esc(i.detail)}</span>` +
-        (i.type === "conversation" ? ` <a onclick="openConv(${i.id}, this)">lines</a><div></div>` : "") + `</div>`).join("") + `</div>`).join("");
+        (i.type === "conversation" ? ` <a onclick="openConv(${i.id}, this)">lines</a><div></div>` : "") +
+        (i.type === "photo" ? ` <a onclick="showPhoto(${i.id}, this)">view</a>` : "") + `</div>`).join("") + `</div>`).join("");
     $("#view").innerHTML = `<div class="row"><button class="ghost" onclick="shift(-1)">◀</button><b>${day}</b><button class="ghost" onclick="shift(1)">▶</button>
       <button class="ghost" onclick="day=day0();VIEWS.day()">Today</button></div>` + (eps || `<p class="muted">Nothing on the timeline for this day.</p>`);
   },
@@ -142,6 +143,14 @@ async function play(id, btn) {
   const r = await fetch(`/clip?id=${id}`, { headers: { Authorization: "Bearer " + token } });
   if (!r.ok) { btn.textContent = "audio no longer kept"; return; }
   new Audio(URL.createObjectURL(await r.blob())).play();
+}
+async function showPhoto(id, a) {
+  const r = await fetch(`/photo?id=${id}`, { headers: { Authorization: "Bearer " + token } });
+  if (!r.ok) return;
+  const img = document.createElement("img");
+  img.src = URL.createObjectURL(await r.blob());
+  img.style = "display:block;max-width:100%;border-radius:8px;margin-top:6px";
+  a.replaceWith(img);
 }
 async function openConv(id, a) {
   const d = await api(`/conversation?id=${id}`);

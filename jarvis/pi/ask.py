@@ -94,6 +94,11 @@ def gather(mem, question, cfg=None, emb=None):
         extra["docs"] = library.search(library.ensure(mem), question, emb, limit=5)
     except Exception:  # noqa: BLE001
         extra["docs"] = []
+    try:
+        import photos
+        extra["photos"] = [p for p in photos.search(photos.ensure(mem), question, limit=4) if p["caption"] or p["text"]]
+    except Exception:  # noqa: BLE001
+        extra["photos"] = []
     return lines, facts, summaries, words, extra
 
 
@@ -113,6 +118,9 @@ def _render(lines, facts, summaries, cfg, extra=None):
         out.append(f"[H{h['id']}] how-to: {h['title']}: {h['steps']}")
     for c in extra.get("context", []):
         out.append(f"[X] {c}")
+    for p in extra.get("photos", []):
+        out.append(f"[X] photo from your glasses at {stamp(p['ts_ms'], cfg)}: {p.get('caption') or ''} "
+                   f"{('(text in it: ' + p['text'][:300] + ')') if p.get('text') else ''}".strip())
     for d in extra.get("docs", []):
         out.append(f"[D{d['id']}] from your library, \"{d['title']}\" page {d['page']}: {d['text']}")
     for f in facts:

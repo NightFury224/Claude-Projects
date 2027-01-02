@@ -145,7 +145,7 @@ class Receiver(BaseHTTPRequestHandler):
                   "/reflections": self.reflections, "/vault": self.vault_list, "/timeline": self.timeline_day,
                   "/money": self.money, "/places": self.places, "/library": self.library_list,
                   "/work": self.work, "/phone/tasks": self.device_tasks, "/laptop/tasks": self.device_tasks,
-                  "/calendar.ics": self.calendar_ics}
+                  "/calendar.ics": self.calendar_ics, "/photo": self.photo_get}
         routes.update(getattr(self, "extra_get", {}))
         if url.path == "/ui":  # the dashboard page itself holds no data; every call it makes needs the token
             return self._page()
@@ -165,7 +165,7 @@ class Receiver(BaseHTTPRequestHandler):
                   "/forget": self.forget, "/star": self.star, "/vault": self.vault_add, "/vault/delete": self.vault_delete,
                   "/owntracks": self.owntracks, "/health": self.health_in, "/sms": self.sms_in, "/laptop": self.laptop_in,
                   "/places": self.places_add, "/library": self.library_add, "/library/link": self.library_link,
-                  "/phone/tasks/ack": self.device_ack, "/laptop/tasks/ack": self.device_ack}
+                  "/phone/tasks/ack": self.device_ack, "/laptop/tasks/ack": self.device_ack, "/photo": self.photo_in}
         routes.update(getattr(self, "extra_post", {}))
         path = urlparse(self.path).path
         if path not in routes:
@@ -549,6 +549,35 @@ class Receiver(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 print(f"laptop report: {e}", file=sys.stderr)
         self._reply(200 if n else 404, {"ok": bool(n)})
+
+    def photo_in(self):
+        """A photo from the memory glasses (via the app): onto the timeline."""
+        import photos
+        data = self._body(8_000_000)
+        mem, cfg = self._memory()
+        try:
+            pid = photos.add(photos.ensure(mem), data, int(self.headers.get("X-Taken-Ms") or 0) or None,
+                             self.headers.get("X-Source", "glasses")[:20], cfg, self.home)
+        except ValueError as e:
+            mem.close()
+            return self._reply(400, {"ok": False, "error": str(e)})
+        mem.close()
+        self._reply(200, {"ok": True, "id": pid})
+
+    def photo_get(self, q):
+        import photos
+        mem, _ = self._memory()
+        p = photos.get(photos.ensure(mem), int(q.get("id", 0)))
+        mem.close()
+        path = Path(p["path"]) if p else None
+        if not path or not path.exists() or (self.home / "photos").resolve() not in path.resolve().parents:
+            return self._reply(404, {"ok": False, "error": "not found"})
+        body = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def calendar_ics(self, q):
         """Your Jarvis calendar for the phone's calendar app (ICSx5: username anything, password the token)."""

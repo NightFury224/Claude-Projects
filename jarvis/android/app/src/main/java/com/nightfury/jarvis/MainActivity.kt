@@ -128,6 +128,27 @@ class MainActivity : Activity() {
                 "to Jarvis from any app's Share button."
         })
 
+        column.addView(heading("Wearables"))
+        column.addView(label(14f).apply {
+            text = "The Jarvis pendant (microphone) and memory glasses (camera) connect over Bluetooth. They record only " +
+                "while Jarvis is listening (not paused, not in quiet hours), their light shows it, and the button " +
+                "bookmarks the moment. While the pendant streams, the phone's microphone rests."
+        })
+        val wearStatus = label(14f).apply { text = WearableService.lastStatus }
+        column.addView(row(
+            button("Connect wearables") {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT), BLE_PERMISSION)
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), BLE_PERMISSION)
+                }
+            },
+            button("Disconnect") {
+                startService(Intent(this, WearableService::class.java).setAction(WearableService.ACTION_STOP))
+                wearStatus.text = "Disconnected."
+            }))
+        column.addView(wearStatus)
+
         column.addView(heading("Hands"))
         column.addView(label(14f).apply {
             text = "Alarms, timers and directions you ask Jarvis for (Telegram /alarm, /timer, /navigate) arrive as a " +
@@ -212,6 +233,15 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == ENROL_PERMISSION) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) teachVoice()
+            return
+        }
+        if (requestCode == BLE_PERMISSION) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                startForegroundService(Intent(this, WearableService::class.java))
+                toast("Looking for your pendant and glasses. Their status is in the Jarvis wearables notification.")
+            } else {
+                toast("Jarvis needs Bluetooth permission to reach your wearables.")
+            }
             return
         }
         if (requestCode != PERMISSIONS) return
@@ -441,6 +471,7 @@ class MainActivity : Activity() {
         private const val ENROL_PERMISSION = 2
         private const val HEALTH_PERMISSION = 3
         private const val SMS_PERMISSION = 4
+        private const val BLE_PERMISSION = 5
         private const val ENROL_SECONDS = 30
     }
 }

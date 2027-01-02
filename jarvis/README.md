@@ -3,7 +3,7 @@
 A personal memory assistant. Your phone listens, the Pi stores and transcribes, and later you can ask
 questions about past conversations.
 
-**Built:** milestones M0 to M5 of the plan and the approved Beyond builds. Tested in the cloud, including
+**Built:** milestones M0 to M7 of the plan and the approved Beyond builds (M7's hardware isn't bought yet). Tested in the cloud, including
 real speech and real Claude Code; **not yet run on the Pi or your phone**.
 
 1. **Capture**: the phone app records in 5-minute chunks and uploads them to the Pi over Tailscale.
@@ -177,7 +177,50 @@ Tailscale must be on on the phone for uploads. Chunks wait on the phone until it
 - The morning brief carries the DDP and joining countdowns, steps due this week and certification targets.
   The dashboard's **Work** tab shows all of it.
 
-## 6. Telegram commands
+## 6. Hands (M6)
+
+Every action is at a level: **notice**, **prepare** (a draft; nothing leaves the Pi), **act after your tap**
+(Allow / Deny / Later on Telegram; messages and mail wait 30 s with **Undo**), or **act within a rule** you set.
+Never, whatever asks: paying, transferring, trading, signing, final submits, links into Accenture's systems or
+net banking. `/hands` shows each hand's level; `/trust HAND 1-4` changes it; `/stop` pauses every hand, `/go`
+resumes. A new rule spends its first week in dry run (the evening digest says what it would have done).
+
+- **Follow-ups**: your promises and other people's (`/waiting`), with a nudge drafted for you to send.
+- **People and money**: `/keep NAME 14` (keep in touch), `/birthday NAME DD-MM`, `/owe`, `/upi NAME AMOUNT ID`
+  (a link you open and pay yourself), bills coming from your repeating payments, vault expiry reminders.
+- **Lists**: heard in conversation ("doodh khatam ho gaya" → shopping: milk), `/list`, `/got N`.
+- **Calendar**: events heard in conversation are offered with one tap; `/cal add TITLE at YYYY-MM-DD HH:MM`;
+  `/plan TASK 2h` finds free time. Your phone reads them from `http://pi5.tail6fb6c6.ts.net:8770/calendar.ics`
+  (the ICSx5 app: any username, the token as password). A brief arrives 30 min before a meeting, notes after.
+- **Mail**: put your account in `~/.config/jarvis/mail.env` yourself (see `pi/mailhand.py`). It reads without
+  marking anything read, files receipts and bills, drafts replies in your voice, and sends only after your tap
+  (reply to a draft with your own wording to change it). Work addresses are only drafted. `/unsubscribe`.
+- **Work**: `/research TOPIC`, `/draft WHAT`, `/code FOLDER: TASK` (Claude Code on a copy of a git folder you
+  listed in `"code_folders"`; you see the diff, one tap applies it, uncommitted), `/watchpage URL | CONDITION`.
+- **Rules**: `/rule file every Swiggy payment as food`, `/rule when I arrive at the lab, turn on do not
+  disturb`, `/rule when a meeting starts, turn on do not disturb`. `/rules`, `/unrule N`.
+- **Phone**: `/alarm 6:30`, `/timer 10m`, `/navigate PLACE` arrive as a notification you tap; `/dnd on|off` runs
+  by itself once you tap *Allow Do Not Disturb control* in the app.
+- **Laptop**: run **JarvisLaptop.exe** (jarvis-latest release); in its Settings list the folders it may work
+  in. `/laptop FOLDER: TASK` runs Claude Code there after your tap (file tools only). Its *Screen memory* (off
+  until you tick it) puts the text of the window you're using on your timeline, never password managers,
+  banking, UPI or trading apps, private windows or OTP screens.
+
+## 7. Voice and wearables (M7)
+
+- **Desk voice**: plug a USB speakerphone into the Pi and run `JARVIS_DESK=1 ./install.sh` once. Say "Hey
+  Jarvis" (or "OK Jarvis"), then your question in English, Hindi or Marathi: timers, the time and "remember
+  that …" are handled on the Pi; anything else is answered from your memory and read out (Hindi voice for
+  Devanagari). The wake word runs locally and keeps nothing. `desk.py say hello` tests the speaker.
+- **Pendant and glasses**: two Seeed XIAO ESP32-S3 Sense boards. Flash `JarvisPendant-xiao-esp32s3.bin` or
+  `JarvisGlasses-xiao-esp32s3.bin` (jarvis-latest release) at 0x0, add a button between D1 and GND, then in the
+  app: *Wearables → Connect wearables*. They record only while Jarvis is listening (quiet hours and Pause
+  apply), their LED shows it, and the button bookmarks the moment. The pendant's audio becomes the usual chunks
+  (the phone's microphone rests meanwhile); the glasses take a photo a minute and on the button, onto your
+  timeline (kept 7 days unless bookmarked). Descriptions of photos by Claude are off unless you set
+  `"photos": {"describe": true}`, because photos of people around you would go to Anthropic.
+
+## 8. Telegram commands
 
 | Command | What it does |
 |---|---|
@@ -237,6 +280,11 @@ Voice notes that start with **brag**, **idea** or **lab** are filed there automa
 | `pi/timeline.py`, `pi/library.py`, `pi/ui.html` | Places, health, money, laptop; the library; the dashboard. |
 | `pi/life.py`, `pi/research.py` | DDP journal, drills, interviews, prototypes, joining; radar and builds. |
 | `pi/papers.py`, `pi/ddp.py` | Paper library and watch; structured lab log, analysis reruns, thesis drafts. |
+| `pi/hands.py`, `pi/handsd.py`, `pi/rules.py` | The hands' levels, approvals, undo, audit; their clock; your rules. |
+| `pi/everyday.py`, `pi/workhands.py`, `pi/mailhand.py`, `pi/calhand.py`, `pi/devices.py` | The hands themselves. |
+| `pi/desk.py`, `pi/photos.py` | Desk voice; photos from the glasses. |
+| `laptop/jarvis_laptop.py` | The Windows laptop companion. |
+| `wearables/pendant`, `wearables/glasses` | ESP32-S3 firmware for the pendant and the memory glasses. |
 | `BAKEOFF.md` | How the speech models were chosen, with results. |
 | `pi/systemd/` | The user units. |
 | `pi/test_*.py` | Tests. Stdlib ones: `python3 test_memory.py` etc.; `test_transcriber.py` needs the venv and audio. |

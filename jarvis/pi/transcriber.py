@@ -485,6 +485,11 @@ class Transcriber:
                 brain.index_missing(brain.ensure(self.mem), emb)
         except Exception as e:  # noqa: BLE001 - words-only search keeps working
             log("indexing by meaning failed:", e)
+        try:   # a bookmark pressed before its audio was transcribed
+            import brain
+            brain.apply_bookmarks(brain.ensure(self.mem))
+        except Exception as e:  # noqa: BLE001
+            log("bookmarks:", e)
         self._drop_pending([r for r in self.mem.pending() if r["speech_end_ms"] < horizon])
         cutoff = now_ms() - int(self.cfg["keep_audio_days"] * 86_400_000)
         self._delete(self.mem.expire_audio(cutoff))
