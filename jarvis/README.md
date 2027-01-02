@@ -220,12 +220,29 @@ resumes. A new rule spends its first week in dry run (the evening digest says wh
   timeline (kept 7 days unless bookmarked). Descriptions of photos by Claude are off unless you set
   `"photos": {"describe": true}`, because photos of people around you would go to Anthropic.
 
+## Resources: what Jarvis costs each device
+
+Every 5 minutes the Pi measures itself and each Jarvis service, and the phone, laptop and wearables send their own
+figures. See them with Telegram `/resources [hours]`, the dashboard's **Resources** tab, or the evening brief.
+
+| Device | Measured |
+|---|---|
+| Pi | CPU (average, peak), RAM and swap, temperature, CPU throttling and **under-voltage** (the power supply), input voltage, SD card free space and the size of each Jarvis folder, data over Tailscale; per service (server, transcriber, Telegram, desk) CPU, memory, swap and disk I/O; each one-shot job's CPU and peak memory (notes, briefs, hands, reflection, research); model calls (count, time, size, failures); data per server route. GPU: Jarvis runs nothing on it. |
+| Phone | Jarvis's CPU time, memory, data on Wi-Fi and on mobile, storage it holds, time recorded, Bluetooth data; the battery level and how fast it falls while unplugged (Android gives apps no per-app battery figure: that's the whole phone; Settings → Battery shows Jarvis's share). |
+| Laptop | The companion's CPU and memory (with any task it runs), its data, its GPU share (Windows counters, every 15 min), the battery. |
+| Pendant, glasses | Uptime, free memory, chip temperature, battery voltage if you wire it (two 200 kΩ resistors from BAT+ to A0; set `BATTERY_PIN`). |
+
+Telegram alerts (each at most every 6 hours): power supply under-voltage, the Pi at 80 °C, under 2 GB free, memory
+nearly exhausted, more than 2 hours of recordings waiting, the phone under 15% while recording. History: 30 days in
+`~/jarvis/resources.db`.
+
 ## 8. Telegram commands
 
 | Command | What it does |
 |---|---|
 | any question · voice note · `/search` · `/today` | answers from memory; memos; search; today's conversations |
 | `/remember` · `/forget N` · `/star [N]` | save a note; delete the last N minutes; mark the last N minutes important |
+| `/resources [hours]` | what Jarvis used on the Pi, phone, laptop and wearables (default 24 h) |
 | `/who NAME` · `/people [role]` · `/crm` | a person's page; everyone; mentors, investors, co-founders, customers |
 | `/promises` · `/ideas` · `/brag [TEXT]` · `/howto TOPIC` | open promises; recurring ideas; your wins; how-tos |
 | `/here` · `/where` · `/remind at PLACE: TEXT` · `/money` · `/subs` | places, arrival reminders, spending |

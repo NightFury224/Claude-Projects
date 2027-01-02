@@ -21,6 +21,9 @@
 #define CONTROL_UUID "6a1d1002-4a5a-4b4e-9a1e-6a6172766973"  // write: '1' record, '0' stop, 'g<n>' gain 1-16
 #define BUTTON_UUID "6a1d1003-4a5a-4b4e-9a1e-6a6172766973"   // notify: 1 = pressed
 #define INFO_UUID "6a1d1004-4a5a-4b4e-9a1e-6a6172766973"     // read: "pendant,1,16000,adpcm"
+#define STATUS_UUID "6a1d1005-4a5a-4b4e-9a1e-6a6172766973"   // notify each minute: uptime, free memory, battery, temp
+// Battery voltage (optional): two 200 kOhm resistors from BAT+ to A0 to GND halve it for the ADC. -1: not wired.
+#define BATTERY_PIN -1
 
 #define LED_PIN 21       // user LED, lit when LOW
 #define BUTTON_PIN D1    // a push button between D1 and GND
@@ -40,6 +43,7 @@ static const int STEP_TABLE[89] = {
 I2SClass i2s;
 BLECharacteristic* audioChar;
 BLECharacteristic* buttonChar;
+BLECharacteristic* statusChar;
 volatile bool connected = false;
 volatile bool recording = false;
 volatile int gain = 4;
@@ -119,6 +123,8 @@ void setup() {
   audioChar->addDescriptor(new BLE2902());
   buttonChar = service->createCharacteristic(BUTTON_UUID, BLECharacteristic::PROPERTY_NOTIFY);
   buttonChar->addDescriptor(new BLE2902());
+  statusChar = service->createCharacteristic(STATUS_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+  statusChar->addDescriptor(new BLE2902());
   BLECharacteristic* control = service->createCharacteristic(
       CONTROL_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
   control->setCallbacks(new ControlEvents());
@@ -130,6 +136,26 @@ void setup() {
   adv->setScanResponse(true);
   BLEDevice::startAdvertising();
   Serial.println("Jarvis Pendant ready");
+}
+
+// Every minute while connected: how the board is doing, for the Jarvis resource monitor.
+// [uptime s u32][free heap bytes u32][battery mV u16, 0 = not wired][chip temperature 0.1 C i16], little-endian.
+void sendStatus() {
+  static uint32_t lastStatus = 0;
+  if (lastStatus != 0 && millis() - lastStatus < 60000) return;
+  lastStatus = millis();
+  uint32_t up = millis() / 1000, heap = ESP.getFreeHeap();
+#if BATTERY_PIN >= 0
+  uint16_t mv = (uint16_t)(analogReadMilliVolts(BATTERY_PIN) * 2);
+#else
+  uint16_t mv = 0;
+#endif
+  int16_t temp = (int16_t)(temperatureRead() * 10);
+  uint8_t s[12] = {(uint8_t)up, (uint8_t)(up >> 8), (uint8_t)(up >> 16), (uint8_t)(up >> 24),
+                   (uint8_t)heap, (uint8_t)(heap >> 8), (uint8_t)(heap >> 16), (uint8_t)(heap >> 24),
+                   (uint8_t)mv, (uint8_t)(mv >> 8), (uint8_t)temp, (uint8_t)(temp >> 8)};
+  statusChar->setValue(s, sizeof(s));
+  statusChar->notify();
 }
 
 void loop() {
@@ -152,6 +178,7 @@ void loop() {
     delay(20);
     return;
   }
+  sendStatus();
   if (!recording) {
     delay(20);
     return;

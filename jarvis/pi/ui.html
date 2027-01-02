@@ -49,7 +49,7 @@ async function api(path, body, raw, headers) {
 const fmt = ms => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const day0 = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 let day = day0();
-const TABS = { day: "Today", ask: "Ask", people: "People", money: "Money", library: "Library", places: "Places", ideas: "Ideas & wins", work: "Work", vault: "Vault" };
+const TABS = { day: "Today", ask: "Ask", people: "People", money: "Money", library: "Library", places: "Places", ideas: "Ideas & wins", work: "Work", vault: "Vault", resources: "Resources" };
 $("#tabs").innerHTML = Object.entries(TABS).map(([k, v]) => `<button data-t="${k}" onclick="show('${k}')">${v}</button>`).join("");
 async function show(t) {
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
@@ -105,6 +105,26 @@ const VIEWS = {
     const [i, b] = await Promise.all([api("/ideas"), api("/brag")]);
     $("#view").innerHTML = `<div class="card"><b>Ideas</b>${i.ideas.map(x => `<div class="item">${x.mentions > 1 ? `<b>${x.mentions}×</b> ` : ""}${esc(x.text)}</div>`).join("") || "<p class='muted'>None yet.</p>"}</div>` +
       `<div class="card"><b>Brag document</b>${b.brag.slice().reverse().map(x => `<div class="item"><span class="t">${esc(x.day)}</span> ${esc(x.text)}</div>`).join("") || "<p class='muted'>No wins logged yet.</p>"}</div>`;
+  },
+  async resources(hours) {
+    hours = hours || 24;
+    const d = await api(`/resources?hours=${hours}`);
+    const num = x => typeof x === "number" ? x.toFixed(Math.abs(x) >= 100 ? 0 : Math.abs(x) >= 10 ? 1 : 2) : "";
+    const table = (name, vals) => {
+      const rows = Object.entries(vals).filter(([, v]) => v !== null).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) =>
+        typeof v === "object" ? `<tr><td>${esc(k)}</td><td>${num(v.latest)}</td><td>${num(v.low)}</td><td>${num(v.avg)}</td><td>${num(v.peak)}</td></tr>`
+                              : `<tr><td>${esc(k)}</td><td colspan="4">${num(v)} <span class="muted">total</span></td></tr>`).join("");
+      return `<div class="card"><b>${esc(name)}</b><table><tr class="muted"><td></td><td>now</td><td>low</td><td>avg</td><td>peak</td></tr>${rows}</table></div>`;
+    };
+    const list = (name, rows, cols) => rows.length ? `<div class="card"><b>${name}</b><table><tr class="muted">${cols.map(c => `<td>${c}</td>`).join("")}</tr>` +
+      rows.map(r => `<tr>${cols.map(c => `<td>${typeof r[c] === "number" ? num(r[c]) : esc(r[c])}</td>`).join("")}</tr>`).join("") + `</table></div>` : "";
+    $("#view").innerHTML = `<div class="row">${[6, 24, 168, 720].map(h => `<button class="ghost" onclick="VIEWS.resources(${h})">${h < 48 ? h + " h" : h / 24 + " days"}</button>`).join("")}</div>
+      <div class="card">${d.lines.map(esc).join("<br>")}</div>` +
+      Object.entries(d.report.devices).map(([k, v]) => table(k, v)).join("") +
+      list("Jobs (one-shot)", d.report.jobs, ["unit", "runs", "cpu_s", "child_cpu_s", "peak_mb", "wall_s"]) +
+      list("Model calls", d.report.models, ["provider", "calls", "seconds", "chars_in", "chars_out", "failed"]) +
+      list("Data by route (the Pi's server)", d.report.traffic, ["path", "in_mb", "out_mb", "requests"]) +
+      `<p class="muted">"d_" rows are amounts over the period; others are levels. Battery fall is the whole device (Android and Windows don't say how much one app used). GPU: Jarvis runs nothing on the Pi's.</p>`;
   },
   async work() {
     const d = await api("/work");

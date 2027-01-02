@@ -3,6 +3,7 @@
 Description=Jarvis conversation notes
 
 [Service]
+Environment=JARVIS_USAGE=%N
 Type=oneshot
 ExecStart=%h/jarvis/venv/bin/python %h/jarvis/notes.py
 WorkingDirectory=%h/jarvis

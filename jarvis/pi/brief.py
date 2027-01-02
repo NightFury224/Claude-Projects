@@ -96,6 +96,13 @@ def evening(mem, cfg, out=send):
                          " (/hands)")
     except Exception:  # noqa: BLE001 - the brief goes out regardless
         pass
+    try:  # what Jarvis cost the devices today (resources.py)
+        import resources
+        rep = resources.report(max(1.0, (now_ms() - lo) / 3600_000))
+        if rep["devices"] or rep["jobs"] or rep["models"]:
+            lines.append("\n" + "\n".join(resources.lines(rep)[1:5]) + "\n(/resources for all of it)")
+    except Exception:  # noqa: BLE001 - the brief goes out regardless
+        pass
     lines.append("\nWhat went well today? Reply /brag … or send a voice note that starts with \"brag\".")
     out("\n".join(lines))
 

@@ -79,6 +79,43 @@ def tailscale_ip():
     return ip if re.fullmatch(r"100\.\d+\.\d+\.\d+", ip) else None
 
 
+class _Counting:
+    """The reply stream, counting the bytes sent (for resources.py)."""
+    def __init__(self, f):
+        self.f, self.n = f, 0
+
+    def write(self, b):
+        self.n += len(b)
+        return self.f.write(b)
+
+    def __getattr__(self, name):
+        return getattr(self.f, name)
+
+
+import threading  # noqa: E402
+
+_TRAFFIC, _TRAFFIC_LOCK, _TRAFFIC_FLUSHED = {}, threading.Lock(), [time.time()]
+
+
+def count_traffic(path, bytes_in, bytes_out):
+    """Data each route moved, written to resources.db about once a minute."""
+    with _TRAFFIC_LOCK:
+        c = _TRAFFIC.setdefault(path, [0, 0, 0])
+        c[0] += bytes_in
+        c[1] += bytes_out
+        c[2] += 1
+        if time.time() - _TRAFFIC_FLUSHED[0] < 60:
+            return
+        counts = dict(_TRAFFIC)
+        _TRAFFIC.clear()
+        _TRAFFIC_FLUSHED[0] = time.time()
+    try:
+        import resources
+        resources.record_traffic(counts)
+    except Exception:  # noqa: BLE001 - never fail a request over bookkeeping
+        pass
+
+
 class Receiver(BaseHTTPRequestHandler):
     server_version = "jarvis-receiver/1"
     # Set per server in make_server().
@@ -86,6 +123,29 @@ class Receiver(BaseHTTPRequestHandler):
     inbox = Path()
     home = Path()
     min_free = 0
+
+    def setup(self):
+        super().setup()
+        self.wfile = _Counting(self.wfile)
+
+    def _counted(self, handler):
+        path = urlparse(self.path).path
+        sent = self.wfile.n
+        try:
+            handler()
+        finally:
+            try:
+                got = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                got = 0
+            known = path in ("/ui",) or path.startswith("/p/") or path in getattr(self, "_routes_seen", ())
+            count_traffic(path if known else "other", got, self.wfile.n - sent)
+
+    def do_GET(self):
+        self._counted(self._get)
+
+    def do_POST(self):
+        self._counted(self._post)
 
     def log_message(self, fmt, *args):  # one compact line per request on stderr (journalctl)
         sys.stderr.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {self.client_address[0]} {fmt % args}\n")
@@ -140,7 +200,7 @@ class Receiver(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
-    def do_GET(self):
+    def _get(self):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         routes = {"/health": self.health, "/search": self.search, "/conversations": self.list_conversations,
@@ -149,8 +209,9 @@ class Receiver(BaseHTTPRequestHandler):
                   "/reflections": self.reflections, "/vault": self.vault_list, "/timeline": self.timeline_day,
                   "/money": self.money, "/places": self.places, "/library": self.library_list,
                   "/work": self.work, "/phone/tasks": self.device_tasks, "/laptop/tasks": self.device_tasks,
-                  "/calendar.ics": self.calendar_ics, "/photo": self.photo_get}
+                  "/calendar.ics": self.calendar_ics, "/photo": self.photo_get, "/resources": self.resources_get}
         routes.update(getattr(self, "extra_get", {}))
+        self._routes_seen = routes
         if url.path == "/ui":  # the dashboard page itself holds no data; every call it makes needs the token
             return self._page()
         if url.path.startswith("/p/"):  # a prototype: its unguessable link is the key (tailnet only)
@@ -164,13 +225,15 @@ class Receiver(BaseHTTPRequestHandler):
         except (ValueError, KeyError) as e:
             self._reply(400, {"ok": False, "error": str(e)})
 
-    def do_POST(self):
+    def _post(self):
         routes = {"/upload": self.upload, "/ask": self.ask, "/enrol": self.enrol, "/memo": self.memo,
                   "/forget": self.forget, "/star": self.star, "/vault": self.vault_add, "/vault/delete": self.vault_delete,
                   "/owntracks": self.owntracks, "/health": self.health_in, "/sms": self.sms_in, "/laptop": self.laptop_in,
                   "/places": self.places_add, "/library": self.library_add, "/library/link": self.library_link,
-                  "/phone/tasks/ack": self.device_ack, "/laptop/tasks/ack": self.device_ack, "/photo": self.photo_in}
+                  "/phone/tasks/ack": self.device_ack, "/laptop/tasks/ack": self.device_ack, "/photo": self.photo_in,
+                  "/device": self.device_in}
         routes.update(getattr(self, "extra_post", {}))
+        self._routes_seen = routes
         path = urlparse(self.path).path
         if path not in routes:
             return self._reply(404, {"ok": False, "error": "not found"})
@@ -192,6 +255,17 @@ class Receiver(BaseHTTPRequestHandler):
             body["memory"] = mem.stats()
             mem.close()
         self._reply(200, body)
+
+    def resources_get(self, q):
+        import resources
+        rep = resources.report(float(q.get("hours", 24) or 24))
+        self._reply(200, {"ok": True, "report": rep, "lines": resources.lines(rep)})
+
+    def device_in(self):
+        """A phone, laptop or wearable's own usage samples (resources.py)."""
+        import resources
+        n = resources.ingest_device(self._json_body())
+        self._reply(200, {"ok": True, "stored": n})
 
     def search(self, q):
         from ask import cite

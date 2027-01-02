@@ -59,11 +59,17 @@ def save_config(cfg):
     CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
 
+NET = {"bytes": 0}     # data this companion sent and received (for the resource monitor)
+
+
 def pi(cfg, path, body=None, timeout=30):
-    req = urllib.request.Request(cfg["pi"].rstrip("/") + path, data=None if body is None else json.dumps(body).encode(),
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(cfg["pi"].rstrip("/") + path, data=data,
                                  headers={"Authorization": f"Bearer {cfg['token']}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+        raw = r.read()
+    NET["bytes"] += len(raw) + len(data or b"") + 400        # 400: headers, roughly
+    return json.loads(raw)
 
 
 # ------------------------------------------------------------------ laptop hands
@@ -212,6 +218,78 @@ def screen_loop(state):
         time.sleep(30)
 
 
+# ------------------------------------------------------------------ resource monitor
+def gpu_percent(pid, runner=subprocess.run):
+    """This process's share of the GPU (all engines), from Windows' own counters; None where unavailable."""
+    if sys.platform != "win32":
+        return None
+    cmd = (f"(Get-Counter '\\GPU Engine(pid_{pid}_*)\\Utilization Percentage' -ErrorAction SilentlyContinue)"
+           ".CounterSamples | Measure-Object -Property CookedValue -Sum | ForEach-Object { $_.Sum }")
+    try:
+        out = runner(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True, timeout=30,
+                     creationflags=0x08000000).stdout.strip()
+        return float(out) if out else 0.0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def sample(stats, psutil, now=None, gpu=None):
+    """One resource sample of the companion (and its running children, e.g. a code task) and the laptop's battery.
+    "d_" keys are amounts since the last sample. stats carries the previous counters between calls."""
+    now = now or time.time()
+    me = psutil.Process()
+    procs = [me] + me.children(recursive=True)
+    cpu = ram = 0.0
+    for p in procs:
+        try:
+            t = p.cpu_times()
+            cpu += t.user + t.system
+            ram += p.memory_info().rss
+        except Exception:  # noqa: BLE001 - a child that just ended
+            pass
+    s = {"ts": int(now * 1000), "ram_mb": ram / 1e6, "cpu_pct_laptop": psutil.cpu_percent(interval=None),
+         "ram_used_pct_laptop": psutil.virtual_memory().percent, "children": len(procs) - 1}
+    if "cpu" in stats and cpu >= stats["cpu"] and now > stats["at"]:
+        s["d_cpu_s"] = cpu - stats["cpu"]
+        s["cpu_pct"] = 100 * (cpu - stats["cpu"]) / (now - stats["at"]) / (psutil.cpu_count() or 1)
+    if "net" in stats:
+        s["d_net_mb"] = (NET["bytes"] - stats["net"]) / 1e6
+    battery = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+    if battery is not None:
+        s["battery_pct"], s["charging"] = float(battery.percent), int(bool(battery.power_plugged))
+    if gpu is not None:
+        s["gpu_pct"] = gpu
+    s["storage_mb"] = sum(f.stat().st_size for f in APP.rglob("*") if f.is_file()) / 1e6 if APP.exists() else 0.0
+    stats.update(cpu=cpu, at=now, net=NET["bytes"])
+    return s
+
+
+def stats_loop(state):
+    """Every 5 minutes: what the companion costs this laptop, sent to the Pi's resource monitor (POST /device)."""
+    try:
+        import psutil
+    except ImportError:
+        log("stats: psutil missing; no resource reports")
+        return
+    stats, queue, n = {}, [], 0
+    while not state["quit"]:
+        cfg = load_config()
+        try:
+            gpu = gpu_percent(os.getpid()) if n % 3 == 0 else None     # the counter query itself costs a second
+            queue.append(sample(stats, psutil, gpu=gpu))
+            queue = queue[-100:]
+            if cfg["token"]:
+                pi(cfg, "/device", {"device": "laptop", "samples": queue})
+                queue = []
+        except Exception as e:  # noqa: BLE001 - the Pi may be off; the samples wait
+            log("stats:", e)
+        n += 1
+        for _ in range(30):
+            if state["quit"]:
+                return
+            time.sleep(10)
+
+
 # ------------------------------------------------------------------ tray
 def main():
     import pystray
@@ -241,7 +319,7 @@ def main():
         pystray.MenuItem("Pause everything", toggle_pause, checked=lambda item: state["paused"]),
         pystray.MenuItem("Settings", settings),
         pystray.MenuItem("Quit", quit_app))
-    for loop in (tasks_loop, screen_loop):
+    for loop in (tasks_loop, screen_loop, stats_loop):
         threading.Thread(target=loop, args=(state,), daemon=True).start()
     load_config()
     pystray.Icon("Jarvis", img, "Jarvis laptop", menu).run()

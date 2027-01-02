@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var startStop: Button
     private lateinit var pauseResume: Button
     private lateinit var connection: TextView
+    private lateinit var usage: TextView
     private lateinit var serverField: EditText
     private lateinit var tokenField: EditText
     private lateinit var wifiOnlySwitch: Switch
@@ -182,6 +183,13 @@ class MainActivity : Activity() {
         column.addView(row(quietStartField, quietEndField))
 
         column.addView(button("Save settings") { save() })
+        column.addView(heading("Resources"))
+        usage = label(14f)
+        column.addView(usage)
+        column.addView(label(14f).apply {
+            text = "Every 5 minutes while Jarvis runs, it measures what it costs this phone and sends it to the Pi " +
+                "(with the Pi, laptop and wearables: Telegram /resources, or the dashboard's Resources tab)."
+        })
         column.addView(heading("Reliability"))
         column.addView(button("Let Jarvis run in the background") { askBatteryExemption() })
         column.addView(label(14f).apply {
@@ -209,6 +217,7 @@ class MainActivity : Activity() {
         details.text = "Recorded today: $today\n" +
             "Waiting to upload: ${pending.size} (${pending.sumOf { it.length() } / 1024} KB)\n" +
             "Last upload: ${settings.lastUpload}"
+        usage.text = DeviceStats.summary(this)
     }
 
     private fun onStartStop() {

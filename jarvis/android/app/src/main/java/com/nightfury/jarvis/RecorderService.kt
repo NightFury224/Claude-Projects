@@ -245,6 +245,11 @@ class RecorderService : Service() {
             } catch (e: Exception) {
                 // the next round tries again; recording is never held up by it
             }
+            try {
+                DeviceStats.maybeSample(this@RecorderService)   // what Jarvis costs the phone, every 5 minutes
+            } catch (e: Exception) {
+                // measuring never gets in the way of recording
+            }
             if (foreground) uploads.postDelayed(this, PHONE_POLL_MS)
         }
     }

@@ -125,10 +125,12 @@ class WearableService : Service() {
             gatt.getService(PENDANT)?.let { s ->
                 subscribe(gatt, s.getCharacteristic(PENDANT_AUDIO))
                 subscribe(gatt, s.getCharacteristic(PENDANT_BUTTON))
+                subscribe(gatt, s.getCharacteristic(PENDANT_STATUS))
             }
             gatt.getService(GLASSES)?.let { s ->
                 subscribe(gatt, s.getCharacteristic(GLASSES_PHOTO))
                 subscribe(gatt, s.getCharacteristic(GLASSES_BUTTON))
+                subscribe(gatt, s.getCharacteristic(GLASSES_STATUS))
             }
             lastAllowed = null
             main.post(tick)
@@ -219,11 +221,23 @@ class WearableService : Service() {
 
     // ------------------------------------------------------------------ what arrives
     private fun received(uuid: UUID, value: ByteArray) {
+        bleBytes += value.size
         when (uuid) {
+            PENDANT_STATUS -> statusPacket("pendant", value)
+            GLASSES_STATUS -> statusPacket("glasses", value)
             PENDANT_AUDIO -> work.post { audioPacket(value) }
             GLASSES_PHOTO -> work.post { photoPacket(value) }
             PENDANT_BUTTON, GLASSES_BUTTON -> work.post { bookmark() }
         }
+    }
+
+    /** The board's own minute report (firmware sendStatus): uptime, free memory, battery, chip temperature. */
+    private fun statusPacket(device: String, p: ByteArray) {
+        if (p.size < 12) return
+        fun u(i: Int, n: Int): Long { var v = 0L; for (k in 0 until n) v = v or ((p[i + k].toLong() and 0xFF) shl (8 * k)); return v }
+        val temp = (u(10, 2).toInt().toShort()).toInt() / 10.0
+        boards[device] = JSONObject().put("ts", System.currentTimeMillis()).put("uptime_s", u(0, 4))
+            .put("free_heap_kb", u(4, 4) / 1024.0).put("battery_mv", u(8, 2)).put("chip_temp_c", temp)
     }
 
     private fun audioPacket(packet: ByteArray) {
@@ -335,6 +349,12 @@ class WearableService : Service() {
         val GLASSES_PHOTO: UUID = UUID.fromString("6a1d2001-4a5a-4b4e-9a1e-6a6172766973")
         val GLASSES_CONTROL: UUID = UUID.fromString("6a1d2002-4a5a-4b4e-9a1e-6a6172766973")
         val GLASSES_BUTTON: UUID = UUID.fromString("6a1d2003-4a5a-4b4e-9a1e-6a6172766973")
+        val PENDANT_STATUS: UUID = UUID.fromString("6a1d1005-4a5a-4b4e-9a1e-6a6172766973")
+        val GLASSES_STATUS: UUID = UUID.fromString("6a1d2005-4a5a-4b4e-9a1e-6a6172766973")
+
+        /** Bytes received from the wearables, and each board's latest minute report (for DeviceStats). */
+        @Volatile var bleBytes = 0L
+        val boards: MutableMap<String, JSONObject> = java.util.concurrent.ConcurrentHashMap()
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         const val ACTION_STOP = "com.nightfury.jarvis.WEARABLES_STOP"
         private const val CHANNEL = "wearables"

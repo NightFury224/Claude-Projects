@@ -64,7 +64,7 @@ API = os.environ.get("TELEGRAM_API", "https://api.telegram.org")
 HELP = ("I'm Jarvis. Ask me anything about what you've said or heard, and I'll answer from your memory.\n"
         "/remember TEXT — save a note (or send a voice note)\n/search WORDS — find moments\n"
         "/today — today's conversations\n/promises — open promises\n/forget N — delete the last N minutes\n"
-        "/status — how the Pi is doing\n/who NAME — a person's page · /people · /crm\n"
+        "/status — how the Pi is doing\n/resources [hours] — what Jarvis uses on each device\n/who NAME — a person's page · /people · /crm\n"
         "/star — mark the last 5 minutes as important\n/ideas · /brag [text] · /howto TOPIC\n"
         "/here NAME · /where PLACE · /remind at PLACE: TEXT\n/money · /subs\nSend a document or a link to save it\n"
         "/lab · /ddp · /learn · /radar · /interview · /board · /build · /builds · /joining\n"
@@ -231,6 +231,13 @@ class Bot:
             self.ask_forget(chat["id"], rest)
         elif cmd == "/status":
             self.status(chat["id"])
+        elif cmd == "/resources":
+            import resources
+            try:
+                hours = float(rest.strip() or 24)
+            except ValueError:
+                hours = 24
+            self.send(chat["id"], "\n".join(resources.lines(resources.report(min(max(hours, 1), 24 * 30)))))
         elif cmd in M6_COMMANDS:
             threading.Thread(target=self.m6_command, args=(chat["id"], cmd, rest.strip()), daemon=True).start()
         elif cmd in M5_COMMANDS or (cmd == "/brag" and rest.strip().lower().startswith("review")) or \

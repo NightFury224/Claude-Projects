@@ -23,7 +23,8 @@ in `~/pi-setup-log.md`, a TALK post) and asks before anything irreversible.
 >    IndicConformer for Hindi and Marathi, e5 search), and installs systemd **user** units: `jarvis-server`, `jarvis-transcriber`,
 >    and timers for notes, the nightly review (03:15), briefs (07:30, 21:30), a learning drill (08:30),
 >    startup radar (01:30), a paper watch (02:30), prototype builds (04:00), a weekly summary (Sunday), the
->    DDP draft (Friday) and the hands (every 5 minutes).
+>    DDP draft (Friday), the hands (every 5 minutes) and the resource monitor (every 5 minutes; it messages
+>    Ved on Telegram about under-voltage, heat, low disk or memory).
 >    It backs up anything it replaces to `~/jarvis/.bak` and adds a line to `~/pi-setup-log.md`. The
 >    downloads take a while; let it finish.
 > 4. Check it works: `systemctl --user status jarvis-server jarvis-transcriber`,

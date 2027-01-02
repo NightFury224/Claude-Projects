@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -74,14 +75,38 @@ def complete(prompt, cfg=None):
     cfg = (cfg or config())["llm"]
     errors = []
     for name in cfg["order"]:
+        started, kids = time.time(), _child_cpu()
         try:
             if name == "claude":
-                return claude(prompt, cfg.get("claude_model", "sonnet"), cfg.get("timeout_s", 180))
-            if name == "gemini":
-                return gemini(prompt, cfg.get("timeout_s", 120), cfg.get("gemini_model", "gemini-flash-latest"))
+                reply = claude(prompt, cfg.get("claude_model", "sonnet"), cfg.get("timeout_s", 180))
+            elif name == "gemini":
+                reply = gemini(prompt, cfg.get("timeout_s", 120), cfg.get("gemini_model", "gemini-flash-latest"))
+            else:
+                continue
+            _usage(name, started, kids, prompt, reply, True)
+            return reply
         except LLMError as e:
+            _usage(name, started, kids, prompt, "", False)
             errors.append(str(e))
     raise LLMError("; ".join(errors) or "no model configured")
+
+
+def _child_cpu():
+    import resource
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+
+
+def _usage(provider, started, kids_before, prompt, reply, ok):
+    """Each model call's time, size and the Pi CPU it cost (the claude CLI runs on the Pi), for resources.py."""
+    if os.environ.get("JARVIS_NO_USAGE"):
+        return
+    try:
+        import resources
+        resources.record_call(provider, time.time() - started, len(prompt), len(reply or ""), ok,
+                              _child_cpu() - kids_before)
+    except Exception:  # noqa: BLE001 - never fail a call over bookkeeping
+        pass
 
 
 def parse_json(reply):

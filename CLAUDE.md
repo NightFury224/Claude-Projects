@@ -138,7 +138,8 @@ M0–M2 built in Jan 2027 (`jarvis/pi`, see its README; tested in the cloud, not
   it; photo descriptions by Claude are opt-in; the laptop companion never reads banking/password/UPI apps.
 - Tests: `cd jarvis/pi && python3 test_memory.py && python3 test_brain.py && python3 test_timeline.py &&
   NO_PROXY=127.0.0.1 python3 test_life.py && NO_PROXY=127.0.0.1 python3 test_m5.py && NO_PROXY=127.0.0.1 python3
-  test_hands.py && NO_PROXY=127.0.0.1 python3 test_wearables.py && python3 test_engines.py && python3 test_desk.py`
+  test_hands.py && NO_PROXY=127.0.0.1 python3 test_wearables.py && python3 test_engines.py && python3 test_desk.py &&
+  NO_PROXY=127.0.0.1 python3 test_resources.py`
   plus the earlier ones below; `jarvis/laptop/test_laptop.py` for the laptop companion.
 - Tests: `cd jarvis/pi && python3 test_memory.py && NO_PROXY=127.0.0.1 python3 test_receiver.py &&
   NO_PROXY=127.0.0.1 python3 test_ask.py && python3 test_mcp.py && NO_PROXY=127.0.0.1 python3

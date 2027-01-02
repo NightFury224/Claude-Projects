@@ -143,3 +143,27 @@ def in_windows(ms, windows, cfg=None):
         if d.weekday() in days and inside:
             return True
     return False
+
+
+def _record_usage_at_exit():
+    """A one-shot job (its unit sets JARVIS_USAGE) records its own CPU, its children's (the claude CLI) and its
+    peak memory in resources.db as it ends."""
+    import resource
+    import time as _time
+    started = _time.time()
+
+    def record():
+        try:
+            me, kids = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+            import resources
+            resources.record_run(os.environ["JARVIS_USAGE"], _time.time() - started, me.ru_utime + me.ru_stime,
+                                 kids.ru_utime + kids.ru_stime, max(me.ru_maxrss, kids.ru_maxrss) / 1024,
+                                 me.ru_inblock * 512 / 1e6, me.ru_oublock * 512 / 1e6)
+        except Exception:  # noqa: BLE001 - never fail a job over its own bookkeeping
+            pass
+    import atexit
+    atexit.register(record)
+
+
+if os.environ.get("JARVIS_USAGE"):
+    _record_usage_at_exit()

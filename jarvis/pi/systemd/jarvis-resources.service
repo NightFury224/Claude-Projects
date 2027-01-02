@@ -1,0 +1,10 @@
+# What Jarvis costs the Pi, the phone, the laptop and the wearables (resources.py); alerts on power, heat, disk.
+[Unit]
+Description=Jarvis resource sample
+
+[Service]
+Type=oneshot
+ExecStart=%h/jarvis/venv/bin/python %h/jarvis/resources.py sample
+WorkingDirectory=%h/jarvis
+Nice=15
+TimeoutStartSec=2min

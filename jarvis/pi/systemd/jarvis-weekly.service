@@ -3,6 +3,7 @@
 Description=Jarvis weekly brief and memory exam
 
 [Service]
+Environment=JARVIS_USAGE=%N
 Type=oneshot
 ExecStart=%h/jarvis/venv/bin/python %h/jarvis/brief.py weekly
 ExecStart=/bin/sh -c '%h/jarvis/venv/bin/python %h/jarvis/exam.py | %h/jarvis/venv/bin/python -c "import sys, brief; brief.send(sys.stdin.read())"'

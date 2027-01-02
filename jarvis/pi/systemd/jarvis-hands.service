@@ -3,6 +3,7 @@
 Description=Jarvis hands
 
 [Service]
+Environment=JARVIS_USAGE=%N
 Type=oneshot
 ExecStart=%h/jarvis/venv/bin/python %h/jarvis/handsd.py tick
 WorkingDirectory=%h/jarvis
