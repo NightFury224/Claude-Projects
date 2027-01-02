@@ -43,6 +43,8 @@ AUDIO_EXT = {".aac", ".m4a", ".ogg", ".oga", ".opus", ".mp3", ".wav", ".amr", ".
 # temperature 0 only: Whisper's default retries at higher temperatures are where fluent nonsense comes from on
 # noisy ambient audio, and they multiply the time (up to 6 decodes of a piece).
 FIXED = dict(beam_size=1, condition_on_previous_text=False, vad_filter=True, temperature=0.0)
+# Whisper language codes related to Hindi and Marathi: evidence a piece isn't English.
+INDO_ARYAN = {"hi", "mr", "ur", "ne", "sa", "gu", "pa", "bn", "as", "sd", "si", "or"}
 STOCK = {"thank you", "thank you so much", "thanks for watching", "thank you for watching", "please subscribe",
          "bye", "bye bye", "you", "okay", "so", "hmm", "subtitles by the amara org community", "music", "applause"}
 
@@ -194,20 +196,30 @@ class Engines:
         2. Hindi or Marathi? Marathi's probability times language_bias["mr"] (5) against Hindi's: Whisper leans to
            Hindi when unsure. On FLEURS no Hindi sentence gives Marathi more than 0.1 of Hindi's probability, so
            x5 moves none of them, and it would have fixed both Marathi test sentences Ved's voice sent to Hindi.
+        Related languages count too: Whisper's probability for Urdu, Nepali, Gujarati and the other Indo-Aryan
+        languages counts against English in step 1, and Urdu (spoken Hindi) as Hindi in step 2. On muffled, quiet
+        FLEURS Marathi Whisper's top guess was often Javanese, its label for unclear audio, and 10 of 30 went to
+        English; counting the neighbours sent none there, and moved no English.
         Returns (language, its share among our languages); self.last_raw is Whisper's own confidence in it."""
         speech = np.concatenate([audio[int(r[0] * SR):int(r[1] * SR)] for r in regions])[:30 * SR]
         _, _, all_probs = self._model(self.cfg["engines"]["en"]["model"]).detect_language(speech)
-        probs = {k: p for k, p in all_probs if k in self.cfg["engines"]}
+        every = dict(all_probs)
+        probs = {k: p for k, p in every.items() if k in self.cfg["engines"]}
+        self.last_top = ", ".join(f"{k} {p:.2f}" for k, p in sorted(every.items(), key=lambda kv: -kv[1])[:3])
         if not probs:
             return "hi", 0.0
         total = sum(probs.values())
         bias = {"mr": 5.0, **(self.cfg.get("language_bias") or {})}
         indic = {k: p for k, p in probs.items() if k != "en"}
-        if "en" in probs and (not indic or probs["en"] >= sum(indic.values())):
+        if "hi" in indic:
+            indic["hi"] += every.get("ur", 0.0)
+        related = sum(p for k, p in every.items() if k in INDO_ARYAN and k not in indic and k != "ur")
+        indic_mass = sum(indic.values()) + related if indic else 0.0
+        if "en" in probs and (not indic or probs["en"] >= indic_mass):
             lang = "en"
         else:
             lang = max(indic, key=lambda k: indic[k] * float(bias.get(k, 1.0)))
-        self.last_raw = probs["en"] if lang == "en" else sum(indic.values())
+        self.last_raw = probs["en"] if lang == "en" else indic_mass
         self.last_probs = {k: round(v, 2) for k, v in probs.items()}
         return lang, (probs[lang] if lang == "en" else sum(indic.values())) / max(1e-9, total)
 
@@ -227,7 +239,8 @@ class Engines:
         self.routes, self.dropped = [], 0
         for group in pieces(regions, float(self.cfg.get("language_piece_s", 28))):
             lang, _ = self.detect(audio, group)
-            self.routes.append(f"{group[0][0]:.0f}s {lang} ({getattr(self, 'last_raw', 0):.2f})")
+            self.routes.append(f"{group[0][0]:.0f}s {lang} ({getattr(self, 'last_raw', 0):.2f}; "
+                               f"Whisper: {getattr(self, 'last_top', '')})")
             # Whisper unsure what language this is at all (background media, distant talk): for English,
             # keep only lines it is confident about.
             strict = getattr(self, "last_raw", 1.0) < float(self.cfg.get("language_min_confidence", 0.5))
@@ -386,6 +399,12 @@ class Transcriber:
             self.voice.load(self.voiceprint_path)
         self._warned = False
 
+    def _regions(self, audio):
+        """Where speech is, as configured (voice.speech_regions explains the two passes)."""
+        lt = self.cfg.get("vad_level_threshold", 0.5)
+        return speech_regions(audio, threshold=float(self.cfg.get("vad_threshold", 0.2)),
+                              level_threshold=float(lt) if lt else None)
+
     # ------------------------------------------------------------ enrolment
     def enrol(self, path):
         if not self.voice:
@@ -396,7 +415,7 @@ class Transcriber:
             self.voiceprint_path.rename(self.home / f"voiceprint.{time.strftime('%Y%m%d-%H%M%S')}.npy")
         np.save(self.voiceprint_path, vec)
         self.voice.me = vec
-        seconds = sum(e - s for s, e in speech_regions(audio))
+        seconds = sum(e - s for s, e in speech_regions(audio, threshold=0.5))
         log(f"voice print learned from {seconds:.0f} s of speech in {Path(path).name}")
         try:
             self.relabel()          # lines stored before you were enrolled get marked now
@@ -417,7 +436,7 @@ class Transcriber:
             if not audio_path or not Path(audio_path).exists():
                 continue
             audio = decode(audio_path)
-            scored = self.voice.label_windows(audio, speech_regions(audio, threshold=float(self.cfg.get("vad_threshold", 0.5))))
+            scored = self.voice.label_windows(audio, self._regions(audio))
             me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
             with self.mem.db:
                 for seg in self.mem.db.execute("SELECT id, start_ms, end_ms FROM segments WHERE chunk=? AND speaker='?'",
@@ -451,7 +470,7 @@ class Transcriber:
             when, source = (int(m.group(1)), m.group(2)) if m else (int(path.stat().st_mtime * 1000), "memo")
             try:
                 audio = decode(path)
-                regions = speech_regions(audio)
+                regions = self._regions(audio)
                 text = ""
                 lang = "-"
                 if regions:
@@ -492,7 +511,7 @@ class Transcriber:
             shutil.move(str(path), self.home / "failed" / path.name)
             self.mem.record_chunk(name, start_ms, dur_ms, "failed")
             return
-        regions = speech_regions(audio, threshold=float(self.cfg.get("vad_threshold", 0.5)))
+        regions = self._regions(audio)
         speech_s = sum(e - s for s, e in regions)
         if speech_s < 1.0:
             # Say why it counted as silent, so missed speech can be told from real silence: how loud the audio
@@ -556,7 +575,7 @@ class Transcriber:
         t0 = time.time()
         if audio is None:
             audio = decode(path)
-            regions = speech_regions(audio, threshold=float(self.cfg.get("vad_threshold", 0.5)))
+            regions = self._regions(audio)
         have_print = self.voice is not None and self.voice.me is not None
         if scored is None:
             scored = self.voice.label_windows(audio, regions) if have_print else []
@@ -621,6 +640,14 @@ class Transcriber:
         except Exception as e:  # noqa: BLE001
             log("bookmarks:", e)
         self._drop_pending([r for r in self.mem.pending() if r["speech_end_ms"] < horizon])
+        # Audio of chunks with speech but no clear line is kept only briefly (to check why), not keep_audio_days.
+        empty_cut = now_ms() - int(float(self.cfg.get("keep_empty_audio_days", 1)) * 86_400_000)
+        rows = self.mem.db.execute("SELECT name, audio_path FROM chunks WHERE status='empty' AND audio_path IS NOT NULL "
+                                   "AND start_ms < ?", (empty_cut,)).fetchall()
+        with self.mem.db:
+            for name, audio_path in rows:
+                self.mem.db.execute("UPDATE chunks SET audio_path=NULL WHERE name=?", (name,))
+        self._delete([p for _, p in rows])
         cutoff = now_ms() - int(self.cfg["keep_audio_days"] * 86_400_000)
         self._delete(self.mem.expire_audio(cutoff))
         for f in (self.home / "audio").rglob("*"):
@@ -682,7 +709,7 @@ def main(argv):
     elif len(argv) >= 2 and argv[0] == "try":
         t = Transcriber()
         audio = decode(argv[1])
-        regions = speech_regions(audio)
+        regions = t._regions(audio)
         scored = t.voice.label_windows(audio, regions) if t.voice and t.voice.me is not None else []
         lang, lines = t.engines.transcribe(agc(audio), regions) if regions else ("-", [])
         print(f"{sum(e - s for s, e in regions):.0f} s of speech, language {lang}; pieces: "
@@ -698,7 +725,7 @@ def main(argv):
         scores = []
         for r in rows:
             audio = decode(r["audio_path"])
-            scores += [sc for _, _, sc in t.voice.label_windows(audio, speech_regions(audio))]
+            scores += [sc for _, _, sc in t.voice.label_windows(audio, speech_regions(audio, threshold=0.5))]
         hist, edges = np.histogram(scores, bins=20, range=(-0.2, 1.0))
         print(f"{len(scores)} windows from {len(rows)} chunks; threshold now {t.cfg['me_threshold']}")
         for h, lo in zip(hist, edges):

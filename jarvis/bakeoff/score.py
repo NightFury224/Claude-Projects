@@ -6,6 +6,7 @@ count the same), then compared two ways, as errors per 100:
   skeleton CER   character errors on those skeletons: the bake-off tables' number
   skeleton WER   word errors on the same skeletons
   WER            word errors in the reference's own scripts
+  joined CER     skeleton CER with spaces removed, so "lab madhe" and "लॅबमध्ये" match (Marathi joins them)
 Same normalising as the bake-offs, plus digits 0-10 read as English words ("4" = "four").
 
   pip install jiwer indic_transliteration      (once, in any venv)
@@ -52,6 +53,7 @@ def score(ref, hyp):
     r, h = normalise(ref) or "-", normalise(hyp) or "-"
     rs, hs = skeleton(ref) or "-", skeleton(hyp) or "-"
     return {"skeleton_cer": round(100 * jiwer.cer(rs, hs), 1), "skeleton_wer": round(100 * jiwer.wer(rs, hs), 1),
+            "joined_cer": round(100 * jiwer.cer(rs.replace(" ", "") or "-", hs.replace(" ", "") or "-"), 1),
             "wer": round(100 * jiwer.wer(r, h), 1), "words": len(r.split())}
 
 

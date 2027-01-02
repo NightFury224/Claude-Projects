@@ -60,13 +60,57 @@ def agc(audio, window_s=0.5, target_rms=0.05, max_gain=10.0):
     return np.clip(audio * per_sample, -0.99, 0.99).astype(np.float32)
 
 
-def speech_regions(audio, min_silence_ms=500, threshold=0.5, level=True):
-    """[(start_s, end_s)] where someone is speaking (Silero VAD, as bundled with faster-whisper). The audio is
-    levelled half a second at a time first (agc), so quiet speech isn't lost below the detector's threshold."""
+def highpass(audio, cutoff=120.0):
+    """Rumble and hum below `cutoff` Hz removed (fans, handling noise); speech is above it."""
+    import numpy as np
+    if len(audio) == 0:
+        return audio
+    spectrum = np.fft.rfft(audio)
+    spectrum[np.fft.rfftfreq(len(audio), 1 / SR) < cutoff] = 0
+    return np.fft.irfft(spectrum, len(audio)).astype(np.float32)
+
+
+def detector_input(audio, level=False, cutoff=0.0):
+    """What the speech detector hears: the recording, optionally high-passed or levelled."""
+    a = highpass(audio, cutoff) if cutoff else audio
+    return agc(a) if level else a
+
+
+def merge_regions(regions, gap=0.3):
+    """Overlapping or nearly touching (start, end) regions joined, in order."""
+    out = []
+    for s, e in sorted(regions):
+        if out and s <= out[-1][1] + gap:
+            out[-1] = (out[-1][0], max(e, out[-1][1]))
+        else:
+            out.append((s, e))
+    return out
+
+
+def speech_regions(audio, min_silence_ms=500, threshold=0.2, level=False, cutoff=0.0, min_speech_ms=250,
+                   level_threshold=None):
+    """[(start_s, end_s)] where someone is speaking (Silero VAD, as bundled with faster-whisper).
+
+    The transcriber asks for two passes (threshold 0.2 on the recording, level_threshold 0.5 on it levelled)
+    and keeps speech either one finds:
+    - On the Pi's real pocket recording the recording itself found the most quiet speech (22 s after 180 s at
+      0.2, against 14 s at 0.5 and 13 s levelled): levelling lifts the noise between words too.
+    - On synthetic heavily muffled speech the levelled pass found more (93% against 87%).
+    - Neither marks noise as speech: 60 s each of hiss, pink noise, rumble, fan hum, fabric rustle, clicks and
+      room tone gave at most 0.8 s, except loud -35 dBFS hiss on the 0.2 pass (2-8 s); no line from any of
+      them survived transcription. A 120 Hz high-pass (cutoff) cost heavily muffled speech up to 20 points.
+    Blips under min_speech_ms are ignored."""
     from faster_whisper.vad import VadOptions, get_speech_timestamps
-    stamps = get_speech_timestamps(agc(audio) if level else audio,
-                                   VadOptions(min_silence_duration_ms=min_silence_ms, threshold=threshold))
-    return [(s["start"] / SR, s["end"] / SR) for s in stamps]
+
+    def one(a, th):
+        return [(s["start"] / SR, s["end"] / SR) for s in get_speech_timestamps(
+            a, VadOptions(min_silence_duration_ms=min_silence_ms, threshold=th, min_speech_duration_ms=min_speech_ms))]
+
+    found = one(detector_input(audio, level, cutoff), threshold)
+    if level_threshold:
+        found += one(detector_input(audio, True, cutoff), level_threshold)
+        return merge_regions(found)
+    return found
 
 
 def speech_peak(audio):
@@ -74,7 +118,7 @@ def speech_peak(audio):
     0.3-0.5 means speech the detector wasn't sure of)."""
     import numpy as np
     from faster_whisper.vad import get_vad_model
-    a = agc(audio)
+    a = detector_input(audio)
     a = np.pad(a, (0, 512 - len(a) % 512))
     probs = get_vad_model()(a)
     return float(np.max(probs)) if len(probs) else 0.0
@@ -110,7 +154,7 @@ class VoicePrint:
 
     def enrol(self, audio):
         """Build the voice print from a recording of you. Needs at least 10 s of speech."""
-        wins = windows(speech_regions(audio), size=3.0, min_size=1.5)
+        wins = windows(speech_regions(audio, threshold=0.5), size=3.0, min_size=1.5)
         if sum(e - s for s, e in wins) < 10:
             raise ValueError("Need at least 10 seconds of speech to learn your voice; record a bit longer.")
         vs = np.stack([self.embed(audio[int(s * SR):int(e * SR)]) for s, e in wins])

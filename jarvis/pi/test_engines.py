@@ -160,6 +160,27 @@ class FieldFixesTest(EnginesTest):
         self.assertFalse(transcriber.hallucinated(line, None))
         self.assertTrue(transcriber.hallucinated(" ".join(words[:4]) * 8, None))      # a real loop still goes
 
+    def test_related_languages_keep_unclear_indic_speech_off_english(self):
+        audio = np.zeros(10 * SR, np.float32)
+        # pocket Marathi: Whisper says "Javanese" (unclear), English tops our three, but Nepali/Bengali say Indic
+        self.assertEqual(self.engines([{"jw": 0.6, "en": 0.08, "hi": 0.05, "mr": 0.04, "ne": 0.1, "bn": 0.05}])
+                         .detect(audio, [(0, 5)])[0], "mr")
+        # English stays English
+        self.assertEqual(self.engines([{"en": 0.5, "hi": 0.2, "ur": 0.2, "mr": 0.02}]).detect(audio, [(0, 5)])[0], "en")
+        # Urdu is spoken Hindi: it keeps Hindi from the Marathi bias
+        self.assertEqual(self.engines([{"hi": 0.3, "ur": 0.4, "mr": 0.1}]).detect(audio, [(0, 5)])[0], "hi")
+        eng = self.engines([{"jw": 0.6, "en": 0.3}])
+        eng.detect(audio, [(0, 5)])
+        self.assertEqual(eng.last_top, "jw 0.60, en 0.30")
+
+    def test_detector_takes_speech_either_pass_finds(self):
+        from voice import detector_input, merge_regions
+        self.assertEqual(merge_regions([(5.0, 7.0), (0.0, 2.0), (1.5, 3.0), (3.2, 4.0), (9.0, 9.5)]),
+                         [(0.0, 4.0), (5.0, 7.0), (9.0, 9.5)])
+        x = (0.01 * np.sin(2 * np.pi * 300 * np.arange(SR) / SR)).astype(np.float32)
+        self.assertIs(detector_input(x), x)                                  # the recording as it is
+        self.assertGreater(float(np.max(np.abs(detector_input(x, level=True)))), 0.05)
+
     def test_stray_leading_marks_are_dropped(self):
         self.assertEqual(transcriber.clean_indic("\u0901 \u092f\u093e\u0930"), "\u092f\u093e\u0930")
         self.assertEqual(transcriber.clean_indic("\u092e\u0940 \u0918\u0930\u0940"), "\u092e\u0940 \u0918\u0930\u0940")

@@ -14,17 +14,14 @@ for p in (HERE.parent / "pi", Path.home() / "jarvis"):
     if (p / "voice.py").exists():
         sys.path.insert(0, str(p))
         break
-from faster_whisper.vad import VadOptions, get_speech_timestamps  # noqa: E402
-from voice import SR, agc, decode, levelled, loudness  # noqa: E402
+from voice import SR, decode, loudness, speech_regions  # noqa: E402
 
-SETTINGS = [("raw audio, 0.5", None, 0.5), ("whole-chunk level, 0.5", levelled, 0.5), ("per-window level, 0.5", agc, 0.5),
-            ("per-window level, 0.4", agc, 0.4), ("per-window level, 0.35", agc, 0.35), ("per-window level, 0.3", agc, 0.3)]
-
-
-def regions(audio, fn, threshold):
-    a = fn(audio) if fn else audio
-    return [(s["start"] / SR, s["end"] / SR) for s in
-            get_speech_timestamps(a, VadOptions(min_silence_duration_ms=500, threshold=threshold))]
+# (name, keyword arguments for voice.speech_regions); the transcriber's default is the first
+SETTINGS = [("default: 0.2 + levelled 0.5", dict(threshold=0.2, level_threshold=0.5)),
+            ("recording 0.5 (Silero default)", dict(threshold=0.5)), ("recording 0.35", dict(threshold=0.35)),
+            ("recording 0.2", dict(threshold=0.2)), ("recording 0.15", dict(threshold=0.15)),
+            ("levelled 0.5", dict(threshold=0.5, level=True)), ("levelled 0.2", dict(threshold=0.2, level=True)),
+            ("0.15 + levelled 0.5", dict(threshold=0.15, level_threshold=0.5))]
 
 
 def main(argv):
@@ -32,14 +29,14 @@ def main(argv):
     peak, rms = loudness(audio)
     print(f"{Path(argv[0]).name}: {len(audio) / SR:.0f} s, peak {peak:.0f} dBFS, rms {rms:.0f} dBFS")
     spans = [tuple(float(x) for x in a.split("-")) for a in argv[1:]]
-    for name, fn, th in SETTINGS:
-        regs = regions(audio, fn, th)
+    for name, kw in SETTINGS:
+        regs = speech_regions(audio, **kw)
         total = sum(e - s for s, e in regs)
         if spans:
             cover = [sum(max(0, min(e, b) - max(s, a)) for s, e in regs) / (b - a) for a, b in spans]
-            print(f"  {name:24} {total:5.0f} s speech; spans found: " + "  ".join(f"{c:.0%}" for c in cover))
+            print(f"  {name:32} {total:5.0f} s speech; spans found: " + "  ".join(f"{c:.0%}" for c in cover))
         else:
-            print(f"  {name:24} {total:5.0f} s speech: " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in regs))
+            print(f"  {name:32} {total:5.0f} s speech: " + ", ".join(f"{s:.1f}-{e:.1f}" for s, e in regs))
 
 
 if __name__ == "__main__":

@@ -19,8 +19,23 @@ Changes from it:
   At normal level it changes nothing (Marathi 4.0 / 4.1, Hindi 6.8 / 6.2; English lecture WER 9.1 / 9.8).
 - Whisper's text over quiet speech scored -1.18 and was dropped: the floor is now -1.3 (`min_logprob`).
 - Tried and dropped: telling Hindi from Marathi by common small words: 16/30 Marathi right.
-- Not yet reproduced here: the detector missing pocket speech (synthetic muffled speech at -48 dBFS was
-  found with or without levelling). `bakeoff/vad_check.py` compares settings on a real kept chunk.
+
+Second run on the Pi (3882855): sentence 3 (Marathi) went from 4.9 to 0.0 errors per 100; overall 11.2 to
+10.8. But levelling before the speech detector found *less* of the real pocket speech (7% of the quiet part
+against 12% on the recording itself): it lifts the noise between words too. Detecting on the recording at
+0.2 and transcribing the levelled audio recovered two quiet sentences (errors 36 and 28 per 100). So:
+- **Two detector passes, speech either finds:** the recording at 0.2, and the levelled recording at 0.5.
+  Synthetic muffled quiet speech after a loud sentence, whole pipeline: Marathi 91% found / 23 errors ->
+  94% / 21, Hindi 90% / 34 -> 93% / 28. Noise, 60 s each (hiss, pink, rumble, fan hum, rustle, clicks, room
+  tone): at most 0.8 s taken as speech, except loud -35 dBFS hiss (2-8 s on the 0.2 pass), and no line from
+  any of them survived transcription. A 120 Hz high-pass cost heavily muffled speech up to 20 points: not used.
+- **Related languages count.** On muffled quiet FLEURS Marathi, Whisper's top guess was often Javanese (its
+  label for unclear audio) and 10 of 30 went to English. Now Whisper's probability for Indo-Aryan languages
+  (Urdu, Nepali, Gujarati, Bengali...) counts against English, and Urdu counts as Hindi: no Marathi went to
+  English, English was unchanged (24/24), and clear Hindi was 30/30 (the Marathi bias had moved one).
+- Still weak: muffled Marathi splits about half and half between the Hindi and Marathi engines
+  (mr/(hi+ur) ratio median 0.2). `language_bias` x10 would send 22 of 30 right instead of 15, at the cost of
+  1 of 30 Hindi sentences (clear or muffled) going to Marathi.
 
 ## Bake-off 2 (2 January 2027): Marathi, Hindi and English
 
