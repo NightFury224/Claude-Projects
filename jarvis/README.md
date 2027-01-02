@@ -257,7 +257,11 @@ Voice notes that start with **brag**, **idea** or **lab** are filed there automa
   your real Hinglish reads badly, the next step is an overnight Apex pass over mixed pieces.
 - **Speed on the Pi** is estimated, not measured: about 0.6 s of computing per second of talk.
 - **The voice threshold (0.4) was calibrated on two test speakers**, not your voice and phone. After a
-  day, run `transcriber.py calibrate` and adjust `me_threshold` if needed.
+  day, run `transcriber.py calibrate` and adjust `me_threshold` if needed. If your own lines come out as
+  "other": learn the print again from several recordings of you (`transcriber.py enrol A.aac B.aac ...`,
+  e.g. voice memos in each language; every kept line is then marked again), check where your voice scores
+  with `transcriber.py calibrate --me A.aac B.aac`, and after changing `me_threshold` run
+  `transcriber.py relabel --all`.
 - Audio is AAC, 16 kHz mono, 32 kbps: a clean format for speech recognition, unlike a 24 kbps MP3.
 
 ## Files

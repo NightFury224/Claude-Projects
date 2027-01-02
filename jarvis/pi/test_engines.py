@@ -245,7 +245,30 @@ class FieldFixesTest(EnginesTest):
             transcriber.decode, transcriber.speech_regions = saved
         self.assertEqual([r[0] for r in t.mem.db.execute("SELECT speaker FROM segments ORDER BY id")], ["me", "other"])
         self.assertEqual(t.mem.db.execute("SELECT me_ms FROM chunks").fetchone()[0], 4000)
+        # a better voice print: every kept line is marked again, not only "?" ones
+        t.voice = type("V", (), {"me": 1, "label_windows": lambda self, a, r: [(0, 4, 0.8), (10, 14, 0.7)]})()
+        transcriber.decode = lambda p: np.zeros(30 * SR, np.float32)
+        transcriber.speech_regions = lambda a, **k: [(0, 4), (10, 14)]
+        try:
+            self.assertEqual(t.relabel(), 0)
+            self.assertEqual(t.relabel(every_line=True), 1)
+        finally:
+            transcriber.decode, transcriber.speech_regions = saved
+        self.assertEqual([r[0] for r in t.mem.db.execute("SELECT speaker FROM segments ORDER BY id")], ["me", "me"])
         t.mem.close()
+
+    def test_short_lines_need_more_words_when_the_language_is_unsure(self):
+        audio = np.zeros(10 * SR, np.float32)
+        eng = self.engines([{"jw": 0.7, "mr": 0.2, "en": 0.05}])
+        eng.models.clear()
+        engine = type("I", (), {"transcribe": lambda self, a, r: [(0, 2, "\u091c\u0939\u0930 \u0915\u093f"),
+                                                                   (3, 9, "\u092e\u0940 \u0906\u091c \u0918\u0930\u0940 \u0932\u0935\u0915\u0930 \u092f\u0947\u0923\u093e\u0930")]})()
+        mr = eng.resolve(self.cfg["engines"]["mr"]["model"])
+        eng.models[mr] = engine
+        self.assertEqual(len(eng.transcribe_lines(audio, [(0, 9)])), 1)               # Whisper unsure: 2 words go
+        eng = self.engines([{"mr": 0.9}])
+        eng.models[eng.resolve(self.cfg["engines"]["mr"]["model"])] = engine
+        self.assertEqual(len(eng.transcribe_lines(audio, [(0, 9)])), 2)               # sure: both kept
 
 
 if __name__ == "__main__":

@@ -265,7 +265,11 @@ class Engines:
                 tokens = self.resolve(engine.get("tokens") or str(Path(engine["model"]).parent / "indicconformer-tokens.txt"))
                 self.models[model] = IndicEngine(model, tokens, self.cfg["threads"])
             lines = self.models[model].transcribe(audio, regions)
-            kept = [(s, e, clean_indic(t)) for s, e, t in lines if clean_indic(t) and not hallucinated(t, None)]
+            # This engine gives no confidence. When Whisper wasn't sure of the language either (strict), a line of
+            # only a few words is most likely noise read as words ("जहर कि" on the Pi), so it needs min words.
+            min_words = int(self.cfg.get("indic_min_words_unsure", 4)) if strict else 1
+            kept = [(s, e, clean_indic(t)) for s, e, t in lines
+                    if len(clean_indic(t).split()) >= min_words and not hallucinated(t, None)]
             self.dropped = getattr(self, "dropped", 0) + len(lines) - len(kept)
             return kept
         if key != "en" and kind == "faster-whisper" and self.resolve(engine["model"]) is None:
@@ -406,10 +410,14 @@ class Transcriber:
                               level_threshold=float(lt) if lt else None)
 
     # ------------------------------------------------------------ enrolment
-    def enrol(self, path):
+    def enrol(self, *paths):
+        """Learn your voice print from one or more recordings of you (several, in your different languages and
+        with the phone where it usually is, make a steadier print than one short one)."""
         if not self.voice:
             raise SystemExit(f"Speaker model missing: {self.home / self.cfg['speaker_model']}")
-        audio = decode(path)
+        gap = np.zeros(SR // 2, np.float32)
+        audio = np.concatenate([x for p in paths for x in (decode(p), gap)])
+        path = Path(paths[0]) if len(paths) == 1 else Path(f"{len(paths)} recordings")
         vec = self.voice.enrol(audio)
         if self.voiceprint_path.exists():
             self.voiceprint_path.rename(self.home / f"voiceprint.{time.strftime('%Y%m%d-%H%M%S')}.npy")
@@ -418,20 +426,22 @@ class Transcriber:
         seconds = sum(e - s for s, e in speech_regions(audio, threshold=0.5))
         log(f"voice print learned from {seconds:.0f} s of speech in {Path(path).name}")
         try:
-            self.relabel()          # lines stored before you were enrolled get marked now
+            self.relabel(every_line=len(paths) > 1)   # "?" lines get marked; with several files, every kept line
         except Exception as e:  # noqa: BLE001
             log("relabel failed:", e)
         return seconds
 
-    def relabel(self):
+    def relabel(self, every_line=False):
         """Lines marked "?" (transcribed before your voice print existed) get "me" or "other" from their chunk's
-        audio, while it is still kept (keep_audio_days). Returns how many lines changed."""
+        audio, while it is still kept (keep_audio_days). every_line: all kept lines are marked again, after a
+        better voice print or a new me_threshold. Returns how many lines changed."""
         if self.voice is None or self.voice.me is None:
             return 0
         threshold = self.cfg["me_threshold"]
         changed = 0
+        which = "" if every_line else "s.speaker = '?' AND "
         rows = self.mem.db.execute("SELECT DISTINCT s.chunk, c.start_ms, c.audio_path FROM segments s JOIN chunks c "
-                                   "ON c.name = s.chunk WHERE s.speaker = '?' AND c.audio_path IS NOT NULL").fetchall()
+                                   f"ON c.name = s.chunk WHERE {which}c.audio_path IS NOT NULL").fetchall()
         for chunk, start_ms, audio_path in rows:
             if not audio_path or not Path(audio_path).exists():
                 continue
@@ -439,10 +449,10 @@ class Transcriber:
             scored = self.voice.label_windows(audio, self._regions(audio))
             me_s = sum(e - s for s, e, sc in scored if sc >= threshold)
             with self.mem.db:
-                for seg in self.mem.db.execute("SELECT id, start_ms, end_ms FROM segments WHERE chunk=? AND speaker='?'",
-                                               (chunk,)).fetchall():
+                for seg in self.mem.db.execute("SELECT id, start_ms, end_ms, speaker FROM segments WHERE chunk=?"
+                                               + ("" if every_line else " AND speaker='?'"), (chunk,)).fetchall():
                     who = speaker_for((seg[1] - start_ms) / 1000, (seg[2] - start_ms) / 1000, scored, threshold)
-                    if who != "?":
+                    if who != "?" and who != seg[3]:
                         self.mem.db.execute("UPDATE segments SET speaker=? WHERE id=?", (who, seg[0]))
                         changed += 1
                 self.mem.db.execute("UPDATE chunks SET me_ms=? WHERE name=?", (int(me_s * 1000), chunk))
@@ -703,9 +713,9 @@ class Transcriber:
 
 def main(argv):
     if len(argv) >= 2 and argv[0] == "enrol":
-        Transcriber().enrol(argv[1])
+        Transcriber().enrol(*argv[1:])
     elif argv and argv[0] == "relabel":
-        print(f"{Transcriber().relabel()} lines re-marked")
+        print(f"{Transcriber().relabel(every_line='--all' in argv)} lines re-marked")
     elif len(argv) >= 2 and argv[0] == "try":
         t = Transcriber()
         audio = decode(argv[1])
@@ -719,7 +729,15 @@ def main(argv):
             print(f"[{s:6.1f}-{e:6.1f}] {who:5} {text}")
     elif argv and argv[0] == "calibrate":
         t = Transcriber()
-        n = int(argv[1]) if len(argv) > 1 else 12
+        mine = argv[argv.index("--me") + 1:] if "--me" in argv else []
+        n = int(argv[1]) if len(argv) > 1 and argv[1].isdigit() else 12
+        if mine:   # recordings known to be only you: where your own windows score
+            own = [sc for f in mine for a in [decode(f)] for _, _, sc in
+                   t.voice.label_windows(a, speech_regions(a, threshold=0.5))]
+            if own:
+                q = np.percentile(own, [5, 25, 50])
+                print(f"your {len(own)} windows from {len(mine)} recordings: 5% below {q[0]:.2f}, a quarter below "
+                      f"{q[1]:.2f}, median {q[2]:.2f} (others scored < 0.25 on test audio)")
         rows = t.mem.db.execute("SELECT audio_path FROM chunks WHERE audio_path IS NOT NULL "
                                 "ORDER BY start_ms DESC LIMIT ?", (n,)).fetchall()
         scores = []
