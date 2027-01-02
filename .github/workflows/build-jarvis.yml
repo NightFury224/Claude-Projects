@@ -31,13 +31,17 @@ jobs:
       - name: Build APK
         run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk Jarvis.apk
+      - name: Rename APKs
+        run: |
+          cp app/build/outputs/apk/standard/release/app-standard-release.apk Jarvis.apk
+          cp app/build/outputs/apk/sms/release/app-sms-release.apk Jarvis-with-SMS.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: Jarvis-apk
-          path: jarvis/android/Jarvis.apk
+          path: |
+            jarvis/android/Jarvis.apk
+            jarvis/android/Jarvis-with-SMS.apk
 
       - name: Publish to the "jarvis-latest" release
         uses: softprops/action-gh-release@v2
@@ -45,6 +49,8 @@ jobs:
           tag_name: jarvis-latest
           name: Jarvis (latest build)
           target_commitish: ${{ github.sha }}
-          body: "Download Jarvis.apk below and open it on your phone. Built from ${{ github.sha }}."
-          files: jarvis/android/Jarvis.apk
+          body: "Download Jarvis.apk below and open it on your phone. Jarvis-with-SMS.apk also reads bank SMS for the money memory; Play Protect blocks it when installed from a browser, so install that one from a computer with adb. Built from ${{ github.sha }}."
+          files: |
+            jarvis/android/Jarvis.apk
+            jarvis/android/Jarvis-with-SMS.apk
           make_latest: false

@@ -6,7 +6,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 import kotlin.concurrent.thread
 
 /**
@@ -26,12 +28,21 @@ class ShareActivity : Activity() {
                 stream != null -> sendFile(settings, stream, type)
                 text != null && Regex("^https?://\\S+$").matches(text) ->
                     PiApi.postJson(settings, "/library/link", JSONObject().put("url", text), 60_000)
+                text != null && SmsSync.looksLikeBankMessage(text) -> {   // a bank SMS shared from Messages
+                    val id = "share-" + MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+                        .joinToString("") { "%02x".format(it) }.take(16)
+                    val message = JSONObject().put("id", id).put("address", "shared").put("body", text)
+                        .put("date_ms", System.currentTimeMillis())
+                    PiApi.postJson(settings, "/sms", JSONObject().put("messages", JSONArray().put(message)))
+                }
                 text != null && text.isNotEmpty() -> PiApi.postJson(settings, "/memo", JSONObject().put("text", text))
                 else -> null
             }
             runOnUiThread {
                 val message = when {
                     reply == null -> "Nothing to share."
+                    reply.ok && text != null && stream == null && SmsSync.looksLikeBankMessage(text) ->
+                        if ((reply.json?.optInt("transactions") ?: 0) > 0) "Added to your money memory." else "Already in your money memory."
                     reply.ok -> if (stream != null && type.startsWith("audio/")) "Saved as a voice memo." else "Saved to Jarvis."
                     else -> "Couldn't save: ${reply.error}"
                 }

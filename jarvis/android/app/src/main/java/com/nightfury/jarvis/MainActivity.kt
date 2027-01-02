@@ -107,11 +107,20 @@ class MainActivity : Activity() {
         smsSwitch = switch("Money memory: bank SMS, read-only, never OTPs", settings.smsSync)
         lifeStatus = label(14f)
         column.addView(healthSwitch)
-        column.addView(row(
-            button(if (HealthSync.supported()) "Allow health data" else "Health needs Android 14") { allowHealth() },
-            button("Allow bank SMS") { requestPermissions(arrayOf(Manifest.permission.READ_SMS), SMS_PERMISSION) }))
-        column.addView(smsSwitch)
-        column.addView(button("Sync health and money now") { syncLife() })
+        if (BuildConfig.SMS) {
+            column.addView(row(
+                button(if (HealthSync.supported()) "Allow health data" else "Health needs Android 14") { allowHealth() },
+                button("Allow bank SMS") { requestPermissions(arrayOf(Manifest.permission.READ_SMS), SMS_PERMISSION) }))
+            column.addView(smsSwitch)
+        } else {
+            column.addView(button(if (HealthSync.supported()) "Allow health data" else "Health needs Android 14") { allowHealth() })
+            column.addView(label(14f).apply {
+                text = "Money memory: in Messages, long-press a bank SMS → Share → Jarvis, and it goes into your " +
+                    "ledger (never OTPs). Automatic reading of bank SMS is in the SMS version of Jarvis, which has to " +
+                    "be installed from a computer: Play Protect blocks apps that read SMS when installed from a browser."
+            })
+        }
+        column.addView(button(if (BuildConfig.SMS) "Sync health and money now" else "Sync health now") { syncLife() })
         column.addView(lifeStatus)
         column.addView(label(14f).apply {
             text = "Location: install the OwnTracks app and set Mode: HTTP, URL: ${settings.serverUrl}/owntracks, " +
@@ -222,7 +231,7 @@ class MainActivity : Activity() {
         settings.quietStart = start
         settings.quietEnd = end
         settings.healthSync = healthSwitch.isChecked
-        settings.smsSync = smsSwitch.isChecked
+        settings.smsSync = BuildConfig.SMS && smsSwitch.isChecked
         RecorderService.instance?.refresh()
         toast("Saved")
         return true

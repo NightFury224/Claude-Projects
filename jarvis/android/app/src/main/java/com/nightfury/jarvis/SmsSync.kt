@@ -24,10 +24,14 @@ object SmsSync {
         context.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
 
     fun isBankMessage(address: String, body: String) =
-        SENDER.matches(address.uppercase()) && MONEY.containsMatchIn(body) && MOVE.containsMatchIn(body) &&
-            !OTP.containsMatchIn(body)
+        SENDER.matches(address.uppercase()) && looksLikeBankMessage(body)
+
+    /** For a message shared to Jarvis by hand: an amount, a debit or credit, and nothing like an OTP. */
+    fun looksLikeBankMessage(body: String) =
+        MONEY.containsMatchIn(body) && MOVE.containsMatchIn(body) && !OTP.containsMatchIn(body)
 
     fun maybeRun(context: Context, force: Boolean = false): String? {
+        if (!BuildConfig.SMS) return null
         val settings = Settings(context)
         if (!settings.smsSync || !granted(context)) return null
         if (!force && System.currentTimeMillis() - lastRun < EVERY_MS) return null
