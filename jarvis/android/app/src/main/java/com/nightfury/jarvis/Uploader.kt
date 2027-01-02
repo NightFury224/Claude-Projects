@@ -115,7 +115,20 @@ object Uploader {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
-        return !wifiOnly || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        return !wifiOnly || onWifi(manager)
+    }
+
+    /**
+     * Is the phone on Wi-Fi (or Ethernet) underneath? With Tailscale on, the active network is the VPN, which
+     * doesn't say it's unmetered, so look at the real networks instead: any non-VPN Wi-Fi or Ethernet network
+     * with internet counts.
+     */
+    @Suppress("DEPRECATION")  // allNetworks: fine on every Android this app supports (10+)
+    fun onWifi(manager: ConnectivityManager): Boolean = manager.allNetworks.any { network ->
+        val c = manager.getNetworkCapabilities(network) ?: return@any false
+        !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+            c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     private fun readBody(connection: HttpURLConnection, code: Int): String {
