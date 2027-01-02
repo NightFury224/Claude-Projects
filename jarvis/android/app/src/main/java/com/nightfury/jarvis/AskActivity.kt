@@ -50,7 +50,6 @@ class AskActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(24), dp(20), dp(32))
         }
-        column.addView(label(24f, bold = true).apply { text = "Ask Jarvis" })
         column.addView(label(14f).apply {
             text = "About anything you said or heard: \"What did Ravi say about the lab timetable?\", " +
                 "\"What did I promise yesterday?\", \"Kal kya decide hua?\""
